@@ -12,7 +12,7 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 - Disparaît pendant les jeux en plein écran
 - La barre de Windows revient si Îlots s'arrête ou plante
 
-> Version 0.5.1, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
+> Version 0.5.2, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
 
 ## Utilisation
 - Lancer `ilots.exe` : « Oui » installe, « Non » fait un simple essai.

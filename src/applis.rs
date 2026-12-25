@@ -382,7 +382,14 @@ unsafe fn icone_fenetre(h: HWND, t: i32) -> Option<Img> {
 
 /// Icône en couleurs et sa version noir et blanc.
 pub type Paire = Arc<(Img, Img)>;
-type Demande = (String, i32, Vec<String>, isize);
+type Demande = (String, i32, Vec<String>, isize, Option<&'static [[f32; 3]; 3]>);
+/// Logos sans couleur d'origine : teintes données par Îlots (haut à gauche, bas à droite, fond).
+const TEINTES: &[(&[&str], [[f32; 3]; 3])] = &[(&["zen", "zen browser"], [[95.0, 227.0, 210.0], [165.0, 125.0, 255.0], [27.0, 22.0, 64.0]])];
+fn teinte(a: &Appli) -> Option<&'static [[f32; 3]; 3]> {
+    if a.cle.starts_with("type:") { return None; }
+    let n = [a.nom.to_lowercase(), a.epingle.as_ref().map(|e| radical(&e.exe).to_lowercase()).unwrap_or_default(), a.fens.first().map(|f| radical(&f.exe).to_lowercase()).unwrap_or_default()];
+    TEINTES.iter().find(|t| n.iter().any(|x| t.0.contains(&x.as_str()))).map(|t| &t.1)
+}
 /// Chargées sur un autre fil, pour ne jamais bloquer l'affichage.
 pub struct Icones { cache: Arc<Mutex<HashMap<(String, i32), Option<Paire>>>>, tx: Sender<Demande> }
 impl Icones {
@@ -392,10 +399,10 @@ impl Icones {
         let c = cache.clone();
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            while let Ok((cle, t, src, h)) = rx.recv() {
+            while let Ok((cle, t, src, h, teinte)) = rx.recv() {
                 let i = src.iter().filter(|s| !s.is_empty()).find_map(|s| icone_shell(s, t)).or_else(|| if h != 0 { icone_fenetre(hw(h), t) } else { None })
                     .or_else(|| src.iter().filter(|s| s.contains(":\\")).find_map(|s| icone_fichier(s, t)));
-                c.lock().unwrap().insert((cle, t), i.map(|i| Arc::new((i.clone(), i.nb()))));
+                c.lock().unwrap().insert((cle, t), i.map(|i| Arc::new((teinte.map(|c| i.teinte(c)).unwrap_or_else(|| i.clone()), i.nb()))));
                 reveil();
             }
         });
@@ -414,7 +421,7 @@ impl Icones {
             if !f.aumid.is_empty() { s.push(format!("shell:AppsFolder\\{}", f.aumid)); }
             if !f.exe.to_lowercase().ends_with("applicationframehost.exe") { s.push(f.exe.clone()); }
         }
-        let _ = self.tx.send((a.cle.clone(), t, s, f.map(|f| f.h).unwrap_or(0)));
+        let _ = self.tx.send((a.cle.clone(), t, s, f.map(|f| f.h).unwrap_or(0), teinte(a)));
         None
     }
 }

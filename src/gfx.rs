@@ -57,6 +57,23 @@ impl Img {
         }
         Img { w: self.w, h: self.h, px }
     }
+    /// Recolore un logo gris : les clairs prennent un dégradé en diagonale, les sombres la couleur du fond.
+    pub fn teinte(&self, c: &[[f32; 3]; 3]) -> Img {
+        let mut px = self.nb().px;
+        for (n, p) in px.chunks_exact_mut(4).enumerate() {
+            let a = p[3] as f32;
+            if a < 1.0 { continue; }
+            // la version noir et blanc va de 0,16 à 0,96
+            // contraste renforcé : les anneaux restent nets en petit
+            let l = ((p[0] as f32 / a - 0.30) / 0.45).clamp(0.0, 1.0);
+            let d = ((n as u32 % self.w) as f32 / self.w as f32 + (n as u32 / self.w) as f32 / self.h as f32) / 2.0;
+            for i in 0..3 {
+                let clair = c[0][i] + (c[1][i] - c[0][i]) * d;
+                p[2 - i] = ((c[2][i] + (clair - c[2][i]) * l) * a / 255.0) as u8;
+            }
+        }
+        Img { w: self.w, h: self.h, px }
+    }
 }
 
 pub struct Surface {
