@@ -59,5 +59,8 @@ pub unsafe fn joue(cfg: Config, g: Gfx, menu: HWND, vign: HWND, ic: Icones, doss
     for (i, x) in u.ep.iter().chain(&u.ouv).enumerate() { u.ic.impose(&x.cle, px, icone(px, i)); }
     *u.catalogue.lock().unwrap() = ["Bloc-notes", "Calculatrice", "Discord", "Éditeur vidéo", "Excel", "Horloge", "Microsoft Store", "Opera", "Outlook", "Paint", "Photos", "Steam"].iter().map(|n| Epingle { nom: n.to_string(), aumid: format!("{n}!x"), ..Default::default() }).collect();
     u.cfg.epingles = Some(vec![Epingle { nom: "Opera".into(), aumid: "Opera!x".into(), ..Default::default() }]);
+    let c = u.catalogue.lock().unwrap().clone();
+    let r = |n: &str, h: i64| (Epingle { nom: n.into(), chemin: format!("C:\\{n}"), ..Default::default() }, epoch() - h * 60);
+    *u.recents.lock().unwrap() = crate::recents::Recents { applis: c.into_iter().skip(1).take(8).collect(), dossiers: vec![r("Téléchargements", 4), r("INF1040", 70), r("Projets", 1500), r("Captures", 4000)], fichiers: vec![r("Rapport robot marin.docx", 4), r("plan.pdf", 70), r("notes.txt", 1600), r("budget.xlsx", 9000)], lu: true };
     u.demo(dossier);
 }

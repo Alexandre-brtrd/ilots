@@ -95,7 +95,7 @@ pub struct Gfx {
     f: ID2D1Factory, trait_rond: Option<ID2D1StrokeStyle>, dw: IDWriteFactory, rt: ID2D1DCRenderTarget, br: ID2D1SolidColorBrush,
     formats: HashMap<(u32, i32, u8, bool), IDWriteTextFormat>,
     bmps: HashMap<u64, ID2D1Bitmap>, police: String, pub generation: u32,
-    ech: f32, verres: Vec<(R, f32, f32, Option<(f32, f32)>)>, plaques: HashMap<(i32, i32, i32, i32), Vec<u8>>,
+    ech: f32, verres: Vec<(R, f32, f32)>, plaques: HashMap<(i32, i32, i32, i32), Vec<u8>>,
 }
 impl Gfx {
     pub unsafe fn new(police: &str) -> Result<Gfx> {
@@ -183,10 +183,10 @@ impl Gfx {
         self.poly(&pts, false, c, ep);
     }
     /// Le faux verre sombre. Mis en file ici, calculé et glissé sous le dessin dans `fin`.
-    pub fn verre(&mut self, r: R, ray: f32, opacite: f32, souris: Option<(f32, f32)>) { self.verres.push((r, ray, opacite, souris)); }
+    pub fn verre(&mut self, r: R, ray: f32, opacite: f32) { self.verres.push((r, ray, opacite)); }
     unsafe fn pose_verres(&mut self, s: &mut Surface) {
         let (sw, sh, e) = (s.w, s.h, self.ech);
-        for (r, ray, op, souris) in std::mem::take(&mut self.verres) {
+        for (r, ray, op) in std::mem::take(&mut self.verres) {
             let (w, h) = ((r.w * e).round() as i32, (r.h * e).round() as i32);
             let m = (BORD * e).ceil() as i32;
             let (x0, y0) = ((r.x * e).round() as i32 - m, (r.y * e).round() as i32 - m);
@@ -206,23 +206,6 @@ impl Gfx {
                     let reste = 255 - d[3] as u32;
                     if reste == 0 || c[3] == 0 { continue; }
                     for i in 0..4 { d[i] = (d[i] as u32 + (c[i] as u32 * reste + 127) / 255).min(255) as u8; }
-                }
-            }
-            // lueur sous la souris : sur le liseré surtout, un voile à l'intérieur
-            let Some((mx, my)) = souris else { continue };
-            let (cx, cy, q) = (mx * e, my * e, 90.0 * e);
-            let (x0, y0) = (x0 + m, y0 + m);
-            for y in (y0.max((cy - q) as i32)).max(0)..(y0 + h).min((cy + q) as i32 + 1).min(sh) {
-                for x in (x0.max((cx - q) as i32)).max(0)..(x0 + w).min((cx + q) as i32 + 1).min(sw) {
-                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let t = 1.0 - ((fx - cx).hypot(fy - cy) / q);
-                    if t <= 0.0 { continue; }
-                    let d = sdf(fx - x0 as f32, fy - y0 as f32, w as f32, h as f32, ray * e).0;
-                    if d > 0.0 { continue; }
-                    let bord = (1.0 - ((d + 0.7 * e).abs() / (0.8 * e))).clamp(0.0, 1.0);
-                    let a = t * t * (0.09 + 0.60 * bord) * 255.0;
-                    let c = &mut px[((y * sw + x) * 4) as usize..][..4];
-                    for v in c { let n = *v as f32; *v = (n + a * (1.0 - n / 255.0)) as u8; }
                 }
             }
         }

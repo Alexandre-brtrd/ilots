@@ -245,6 +245,14 @@ fn processus_lance(a: &str) -> Option<String> {
     let i = a.find("--processStart")?;
     a[i + 14..].trim_start_matches(['=', ' ', '"']).split(['"', ' ']).next().filter(|s| !s.is_empty()).map(|s| s.into())
 }
+/// Ce que vise un raccourci, sans chercher à le réparer.
+pub unsafe fn hs_chemin(p: &HSTRING) -> Option<String> {
+    let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+    l.cast::<IPersistFile>().ok()?.Load(p, STGM_READ).ok()?;
+    let mut b = [0u16; 1024];
+    l.GetPath(&mut b, std::ptr::null_mut(), 0).ok()?;
+    Some(wz(&b)).filter(|s| !s.is_empty())
+}
 /// Même appli, quelle que soit la façon dont elle a été épinglée.
 pub fn meme_appli(a: &Epingle, b: &Epingle) -> bool {
     (!a.aumid.is_empty() && a.aumid.eq_ignore_ascii_case(&b.aumid)) || (!a.exe.is_empty() && a.exe.eq_ignore_ascii_case(&b.exe) && !a.aumid.contains("_crx_") && !b.aumid.contains("_crx_"))

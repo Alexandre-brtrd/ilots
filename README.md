@@ -6,11 +6,13 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 
 - Widgets : performances, usages d'IA, musique, réseau, son, batterie, agenda
 - Icônes en noir et blanc, en couleur quand l'appli tourne
-- Groupes d'applis, glisser-déposer, menu Démarrer intégré
+- Groupes d'applis, glisser-déposer
+- Menu Démarrer avec applis, dossiers et fichiers récents
+- Recherche d'applis, de fichiers et de paramètres (Win+S)
 - Disparaît pendant les jeux en plein écran
 - La barre de Windows revient si Îlots s'arrête ou plante
 
-> Version 0.4.3, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
+> Version 0.5.1, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
 
 ## Utilisation
 - Lancer `ilots.exe` : « Oui » installe, « Non » fait un simple essai.
@@ -33,8 +35,11 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 ## Nettoyer l'arrière-plan
 En bas du menu des performances : liste des applis sans fenêtre. Îlots ferme celles qui sont cochées et retient les choix.
 
+## Recherche
+Loupe ou Win+S : applis, paramètres de Windows, fichiers et dossiers du dossier personnel. Flèches et Entrée pour ouvrir, clic droit sur un fichier pour voir où il est rangé. Seuls les noms sont lus, et oubliés deux minutes après. Pour revenir à celle de Windows : `recherche` à `false` dans les réglages.
+
 ## Menu Démarrer
-Bouton ou touche Windows. Taper cherche, flèches et Entrée lancent. Pour revenir à celui de Windows : `menu_demarrer` à `false` dans les réglages.
+Bouton ou touche Windows : épingles, puis applis, dossiers et fichiers récents. « Toutes les applis » donne la liste complète. Taper cherche, flèches et Entrée lancent. Pour revenir à celui de Windows : `menu_demarrer` à `false` dans les réglages.
 
 ## Usages Claude
 Toutes les 10 minutes, Îlots lance `claude -p /usage` et en lit les pourcentages. `releve_claude_min` à `0` l'arrête.

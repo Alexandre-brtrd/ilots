@@ -39,6 +39,8 @@ pub struct Config {
     pub fond_assorti: bool,
     /// false : le bouton et la touche Windows ouvrent le menu Démarrer d'origine.
     pub menu_demarrer: bool,
+    /// false : la loupe et Win+S ouvrent la recherche de Windows.
+    pub recherche: bool,
     /// Minutes entre deux relevés automatiques des limites Claude ; 0 pour ne jamais le faire.
     pub releve_claude_min: u64,
     /// Explorateur de fichiers ouvert par Win+E. Vide : celui de Windows.
@@ -61,7 +63,7 @@ impl Default for Config {
         Config {
             police: "Segoe UI Variable Text".into(), hauteur: 48.0, opacite: 0.80, delai_menu_ms: 220,
             tous_les_ecrans: true, fenetres_par_ecran: false, jeu_masque_tout: true, icones_noir_et_blanc: true,
-            gestionnaire_des_taches: "taskmgr.exe".into(), applis_cachees: true, centree: true, fond_assorti: true, menu_demarrer: true, explorateur: String::new(), explorateur_vu: false, releve_claude_min: 10, dossier_claude: String::new(), raccourci_claude: false, epingles: None, menage: Default::default(), reprise: 0,
+            gestionnaire_des_taches: "taskmgr.exe".into(), applis_cachees: true, centree: true, fond_assorti: true, menu_demarrer: true, recherche: true, explorateur: String::new(), explorateur_vu: false, releve_claude_min: 10, dossier_claude: String::new(), raccourci_claude: false, epingles: None, menage: Default::default(), reprise: 0,
         }
     }
 }

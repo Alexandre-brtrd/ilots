@@ -66,3 +66,8 @@ pub fn touches(l: &[VIRTUAL_KEY]) {
     unsafe { SendInput(&e, std::mem::size_of::<INPUT>() as i32); }
 }
 pub fn classe(h: HWND) -> String { let mut b = [0u16; 128]; let n = unsafe { GetClassNameW(h, &mut b) }; String::from_utf16_lossy(&b[..n.max(0) as usize]) }
+
+/// Minuscules sans accents, pour comparer ce qu'on tape.
+pub fn sans_accent(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| match c { 'à' | 'â' | 'ä' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'î' | 'ï' => 'i', 'ô' | 'ö' => 'o', 'ù' | 'û' | 'ü' => 'u', 'ç' => 'c', c => c }).collect()
+}

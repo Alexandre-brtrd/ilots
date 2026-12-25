@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn, clippy::missing_safety_doc)]
 //! Îlots : une barre des tâches en verre sombre pour Windows.
-mod applis; mod audio; mod config; mod demo; mod gfx; mod ia; mod media; mod menage; mod perf; mod rapides; mod ui; mod util; mod windows_bar; mod zone;
+mod applis; mod audio; mod cherche; mod config; mod demo; mod gfx; mod ia; mod media; mod menage; mod perf; mod rapides; mod recents; mod ui; mod util; mod windows_bar; mod zone;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use ui::*;
@@ -238,6 +238,7 @@ unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
                 false
             }).unwrap_or(true);
             // en jeu, la touche Windows reste celle de Windows
+            touche_windows::WIN_S.store(!jeu && avec(|u| { u.allege(); u.cfg.recherche }).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             touche_windows::ACTIF.store(!jeu && avec(|u| u.cfg.menu_demarrer).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             touche_windows::WIN_E.store(!jeu && avec(|u| !u.cfg.explorateur.is_empty()).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             if !jeu { zone::devant(); windows_bar::recache(); }
@@ -259,6 +260,7 @@ unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             avec(|u| { u.maj_fenetres(); u.maj_tourne(); u.rafraichit(); u.suit_fenetres(); });
         }
         touche_windows::WM_EXPLORER => if let Some(e) = avec(|u| u.cfg.explorateur.clone()) { lance(e, String::new()); },
+        touche_windows::WM_RECHERCHE => ouvre_recherche(Zone::Recherche),
         touche_windows::WM_DEMARRER => ouvre_recherche(Zone::Demarrer),
         WM_CLOSE => quitte(),
         WM_ENDSESSION if w.0 != 0 => quitte(),
@@ -288,7 +290,7 @@ fn xy(l: LPARAM) -> (i32, i32) { (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32) 
 
 unsafe extern "system" fn p_barre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
-        WM_MOUSEMOVE => { avec(|u| u.souris_bouge(h)); }
+        WM_MOUSEMOVE => { avec(|u| { u.souris_bouge(h); u.suit_souris(h); }); }
         WM_TIMER if w.0 == T_SURVOL => { avec(|u| u.tic_survol(h)); }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN => {
@@ -338,6 +340,7 @@ unsafe extern "system" fn p_barre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
 }
 unsafe extern "system" fn p_menu(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
+        WM_MOUSEMOVE => { avec(|u| u.suit_souris(h)); }
         WM_TIMER if w.0 == T_ANIME => { avec(|u| u.tic_anime()); }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN => {
@@ -357,6 +360,11 @@ unsafe extern "system" fn p_menu(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
                 }
                 (Action::Clic(z @ Zone::Epinglee(_)), WM_RBUTTONUP) => { let b = avec(|u| u.barres.first().map(|b| b.hwnd)).flatten().unwrap_or(h); menu_contexte(b, Some(z.clone())); }
                 (Action::Clic(Zone::Epinglee(c)), WM_MBUTTONUP) => nouvelle(c),
+                // clic droit sur un fichier trouvé : montrer où il est rangé
+                (Action::Lance(e), WM_RBUTTONUP) if avec(|u| u.menu.zone == Some(Zone::Recherche)).unwrap_or(false) && e.chemin.get(1..3) == Some(":\\") => {
+                    avec(|u| u.ferme_menu());
+                    lance("explorer.exe".into(), format!("/select,\"{}\"", e.chemin));
+                }
                 (Action::Fenetre(f), WM_MBUTTONUP) => execute(Action::Ferme(*f)),
                 (_, WM_LBUTTONUP) => execute(a),
                 _ => {}
@@ -367,6 +375,7 @@ unsafe extern "system" fn p_menu(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_CHAR => { if let Some(c) = char::from_u32(w.0 as u32) { avec(|u| u.tape(c)); } }
         // clic ailleurs : le menu se ferme, sauf si le clic vient de son propre bouton
         WM_ACTIVATE if w.0 & 0xFFFF == 0 => { avec(|u| if u.fige() && u.zone_souris().map(|z| z.1) != u.menu.zone { u.ferme_menu(); }); }
+        WM_TROUVE => { avec(|u| u.cherche()); }
         WM_REVEIL => { avec(|u| u.rafraichit()); }
         WM_CLOSE => {}
         _ => return DefWindowProcW(h, m, w, l),
@@ -447,6 +456,10 @@ mod touche_windows {
     /// Win+E ouvre l'explorateur choisi.
     pub static WIN_E: AtomicBool = AtomicBool::new(false);
     pub const WM_EXPLORER: u32 = WM_APP + 14;
+    /// Win+S ouvre notre recherche. Win+Maj+S, la capture d'écran, reste à Windows.
+    pub static WIN_S: AtomicBool = AtomicBool::new(false);
+    static S_PRIS: AtomicBool = AtomicBool::new(false);
+    pub const WM_RECHERCHE: u32 = WM_APP + 16;
     pub const WM_DEMARRER: u32 = WM_APP + 12;
     pub fn demarre(h: isize) {
         CIBLE.store(h, Relaxed);
@@ -464,13 +477,13 @@ mod touche_windows {
             if k.flags.0 & LLKHF_INJECTED.0 == 0 {
                 let bas = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN;
                 if k.vkCode == VK_LWIN.0 as u32 || k.vkCode == VK_RWIN.0 as u32 { WIN.store(bas, Relaxed); }
-                else if k.vkCode == VK_E.0 as u32 {
+                else if let Some((pris, actif, msg)) = if k.vkCode == VK_E.0 as u32 { Some((&E_PRIS, &WIN_E, WM_EXPLORER)) } else if k.vkCode == VK_S.0 as u32 { Some((&S_PRIS, &WIN_S, WM_RECHERCHE)) } else { None } {
                     let seul = [VK_CONTROL, VK_MENU, VK_SHIFT].iter().all(|v| GetAsyncKeyState(v.0 as i32) >= 0);
-                    if bas && WIN.load(Relaxed) && WIN_E.load(Relaxed) && seul {
-                        if !E_PRIS.swap(true, Relaxed) { SEULE.store(false, Relaxed); touches(&[VIRTUAL_KEY(0xE8)]); let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), WM_EXPLORER, WPARAM(0), LPARAM(0)); }
+                    if bas && WIN.load(Relaxed) && actif.load(Relaxed) && seul {
+                        if !pris.swap(true, Relaxed) { SEULE.store(false, Relaxed); touches(&[VIRTUAL_KEY(0xE8)]); let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), msg, WPARAM(0), LPARAM(0)); }
                         return LRESULT(1);
                     }
-                    if !bas && E_PRIS.swap(false, Relaxed) { return LRESULT(1); }
+                    if !bas && pris.swap(false, Relaxed) { return LRESULT(1); }
                 }
             }
         }
@@ -495,6 +508,7 @@ mod touche_windows {
 unsafe fn execute(a: Action) {
     if a == Action::Clic(Zone::Ajouter) { ouvre_recherche(Zone::Ajouter); return; }
     if a == Action::Clic(Zone::Demarrer) && avec(|u| u.cfg.menu_demarrer).unwrap_or(false) { ouvre_recherche(Zone::Demarrer); return; }
+    if a == Action::Clic(Zone::Recherche) && avec(|u| u.cfg.recherche).unwrap_or(false) { ouvre_recherche(Zone::Recherche); return; }
     if let Action::Energie(i) = a {
         if !avec(|u| u.arme(i)).unwrap_or(false) { return; }
         avec(|u| u.ferme_menu());
@@ -507,7 +521,7 @@ unsafe fn execute(a: Action) {
         return;
     }
     if let Action::Choisit(i) = a { avec(|u| u.choisit(i)); return; }
-    let garde = matches!(a, Action::Rien | Action::Quitte(_) | Action::Menage | Action::Coche(_) | Action::Balaie | Action::Pause | Action::Suivant | Action::Precedent | Action::Position | Action::Volume | Action::Luminosite | Action::Tuile(0..=2) | Action::Muet | Action::Mois(_) | Action::Ferme(_) | Action::Clic(Zone::Cachees | Zone::Groupe(_)));
+    let garde = matches!(a, Action::Rien | Action::Toutes | Action::Quitte(_) | Action::Menage | Action::Coche(_) | Action::Balaie | Action::Pause | Action::Suivant | Action::Precedent | Action::Position | Action::Volume | Action::Luminosite | Action::Tuile(0..=2) | Action::Muet | Action::Mois(_) | Action::Ferme(_) | Action::Clic(Zone::Cachees | Zone::Groupe(_)));
     if !garde { avec(|u| { u.ferme_menu(); u.tait = u.zone_souris(); }); }
     match a {
         Action::Lance(e) => applis::demarre(&e),
@@ -515,6 +529,7 @@ unsafe fn execute(a: Action) {
         Action::Ferme(h) => ferme_fenetre(h),
         Action::Ouvre(u) => lance(u, String::new()),
         Action::Gestionnaire | Action::Clic(Zone::Perf) => if let Some(g) = avec(|u| u.cfg.gestionnaire_des_taches.clone()) { lance(g, String::new()); },
+        Action::Toutes => { avec(|u| u.bascule_toutes()); }
         Action::Quitte(c) => quitte_appli(&c),
         Action::Menage => { avec(|u| u.menage_ouvre()); }
         Action::Coche(i) => { avec(|u| u.menage_coche(i)); }

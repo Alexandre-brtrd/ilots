@@ -5,7 +5,7 @@ use crate::gfx::*;
 use crate::media::Ordre;
 use crate::perf::Reseau;
 use crate::util::*;
-use crate::{audio, ia, media, menage, perf, rapides, zone};
+use crate::{audio, cherche, ia, media, menage, perf, rapides, recents, zone};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering::Relaxed;
@@ -21,6 +21,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_REVEIL: u32 = WM_APP + 1;
+/// Le catalogue ou les noms de fichiers ont avancé.
+pub const WM_TROUVE: u32 = WM_APP + 15;
 pub const WM_BARRE_APPLI: u32 = WM_APP + 2;
 pub const T_SURVOL: usize = 1;
 pub const T_LENT: usize = 2;
@@ -30,6 +32,8 @@ const OMBRE: f32 = 8.0;
 const MARGE: f32 = 8.0;
 /// Lignes visibles dans la liste des applis à ajouter.
 const LIGNES: usize = 9;
+/// Hauteur du champ de recherche sur l'écran.
+const HAUT: f32 = 0.17;
 /// Applis montrées dans le ménage.
 const MENAGE: usize = 12;
 
@@ -40,7 +44,7 @@ pub struct Batterie { pub pct: u8, pub secteur: bool, pub charge: bool, pub watt
 pub enum Zone { Demarrer, Recherche, Ajouter, Epinglee(String), Ouverte(String), Groupe(String), Perf, Ia, Musique, Cachees, Reseau, Son, Batterie, Heure }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Action {
-    Rien, Clic(Zone), Fenetre(isize), Ferme(isize), Ouvre(String), Gestionnaire, Menage, Coche(usize), Balaie, Quitte(String),
+    Rien, Clic(Zone), Fenetre(isize), Ferme(isize), Ouvre(String), Gestionnaire, Menage, Coche(usize), Balaie, Quitte(String), Toutes,
     Pause, Suivant, Precedent, Position, Volume, Luminosite, Muet, Tuile(usize), Terminal, Choisit(usize), Lance(Epingle), Energie(usize), Cachee(isize, u32), Mois(i32),
 }
 /// Icône en cours de déplacement. `cle` : appli, ou « g:nom » pour un groupe entier.
@@ -63,16 +67,13 @@ pub struct Ui {
     /// None sur un PC fixe
     pub batterie: Option<Batterie>,
     /// Recherche d'une appli à ajouter
-    pub catalogue: Arc<std::sync::Mutex<Vec<Epingle>>>, pub filtre: String, defile: usize, choix: usize, arme: Option<usize>,
-    survol: Option<(usize, Zone, Instant)>, sortie: Option<Instant>, menage: Option<Vec<menage::Ligne>>, bilan: Option<String>, defile_titre: bool, rythme: u32, gele: Option<(u32, Instant)>, souris: (i32, i32), mois: i32, traine: Option<Action>,
+    pub catalogue: Arc<std::sync::Mutex<Vec<Epingle>>>, pub filtre: String, pub index: cherche::Partage, pub trouvailles: Vec<cherche::Trouvaille>, oubli: Option<Instant>, pub recents: Arc<std::sync::Mutex<recents::Recents>>, toutes: bool, defile: usize, choix: usize, arme: Option<usize>,
+    survol: Option<(usize, Zone, Instant)>, sortie: Option<Instant>, menage: Option<Vec<menage::Ligne>>, bilan: Option<String>, defile_titre: bool, vu_souris: Instant, rythme: u32, gele: Option<(u32, Instant)>, souris: (i32, i32), mois: i32, traine: Option<Action>,
     /// Élément sur lequel on vient de cliquer : son menu ne se rouvre pas tant que la souris n'en est pas sortie.
     pub tait: Option<(usize, Zone)>, pub prise: Option<Prise>, pub en_jeu: bool, anime: bool, suivi_souris: bool,
 }
 
 /// « Éditeur » se trouve en tapant « editeur ».
-fn sans_accent(s: &str) -> String {
-    s.to_lowercase().chars().map(|c| match c { 'à' | 'â' | 'ä' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'î' | 'ï' => 'i', 'ô' | 'ö' => 'o', 'ù' | 'û' | 'ü' => 'u', 'ç' => 'c', c => c }).collect()
-}
 fn graine(s: &str) -> u64 { let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
 
 impl Ui {
@@ -82,7 +83,7 @@ impl Ui {
             cfg, cfg_ok, g, barres: vec![],
             menu: Menu { hwnd: menu, vign, s: None, zone: None, barre: 0, ech: 1.0, x: 0, y: 0, w: 0.0, h: 0.0, ouvert: None, zones: vec![], vignettes: vec![], vdef: vec![], vus: vec![], nb: 0, empreinte: 0 },
             suivi: Suivi::default(), ic, ep: vec![], ouv: vec![], actif: 0, clignote: HashSet::new(), fermees: HashMap::new(), tourne: HashSet::new(), chemins: HashMap::new(), perf: perf.0, reg: perf.1, ia, media: media.0, ordres: media.1, rap: rap.0, rapo: rap.1,
-            audio: Default::default(), son: None, batterie: None, catalogue: Default::default(), filtre: String::new(), defile: 0, choix: 0, arme: None, rythme: 0, survol: None, sortie: None, menage: None, bilan: None, defile_titre: false, gele: None, souris: (i32::MIN, 0), mois: 0, traine: None, tait: None, prise: None, en_jeu: false, anime: false, suivi_souris: false,
+            audio: Default::default(), son: None, batterie: None, catalogue: Default::default(), filtre: String::new(), index: Default::default(), trouvailles: vec![], oubli: None, recents: Default::default(), toutes: false, defile: 0, choix: 0, arme: None, vu_souris: Instant::now(), rythme: 0, survol: None, sortie: None, menage: None, bilan: None, defile_titre: false, gele: None, souris: (i32::MIN, 0), mois: 0, traine: None, tait: None, prise: None, en_jeu: false, anime: false, suivi_souris: false,
         }
     }
 
@@ -143,6 +144,7 @@ impl Ui {
         self.clignote.remove(&a);
     }
     pub unsafe fn maj_tourne(&mut self) {
+        if self.actif != 0 { if let Some(a) = self.ep.iter().chain(&self.ouv).find(|a| a.fens.iter().any(|f| f.h == self.actif)) { if let Some(e) = a.epingle.clone().or_else(|| epingle_de(a)) { recents::note(&e); } } }
         let procs = perf::processus();
         // le chemin d'un programme ne change pas : on ne le lit qu'une fois
         let vus: HashSet<u32> = procs.iter().map(|p| p.0).collect();
@@ -228,7 +230,6 @@ impl Ui {
         let mus = self.media.lock().unwrap().clone();
         let t = heure();
         let sur = self.survol.as_ref().filter(|x| x.0 == n).map(|x| x.1.clone()).or_else(|| if self.menu.barre == n { self.menu.zone.clone() } else { None });
-        let ptr = if self.survol.as_ref().map(|x| x.0 == n).unwrap_or(false) { Some(((self.souris.0 - self.barres[n].x) as f32 / ech, (self.souris.1 - self.barres[n].y) as f32 / ech)) } else { None };
         let ouv: Vec<Appli> = self.ouv.iter().filter(|a| !self.fens_de(a, ecran).is_empty()).cloned().collect();
         let ep = self.cases();
         let hh = format!("{:02}:{:02}", t.wHour, t.wMinute);
@@ -237,7 +238,7 @@ impl Ui {
         let ics: HashMap<String, Option<Paire>> = self.ep.iter().chain(&ouv).map(|a| (a.cle.clone(), self.ic.prend(a, px))).collect();
 
         // on ne redessine que si quelque chose de visible a changé
-        let e = graine(&format!("{:.0}|{:.0}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}", m.cpu, m.ram, m.gpu.map(|x| x as i32), m.reseau, ias, mus.as_ref().map(|m| (&m.titre, m.joue)), hh, dd, sur, ptr, self.son, self.actif,
+        let e = graine(&format!("{:.0}|{:.0}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}", m.cpu, m.ram, m.gpu.map(|x| x as i32), m.reseau, ias, mus.as_ref().map(|m| (&m.titre, m.joue)), hh, dd, sur, self.son, self.actif,
             self.g.generation, self.clignote.len(), ep.iter().chain(&ouv).map(|a| (&a.cle, self.fens_de(a, ecran).len())).collect::<Vec<_>>(), ics.values().filter(|x| x.is_some()).count(), (self.batterie.map(|b| (b.pct, b.secteur)), self.barres[n].fond, self.ep.iter().map(|a| (self.tourne.contains(&a.cle), a.fens.len(), a.epingle.as_ref().map(|e| e.groupe.clone()))).collect::<Vec<_>>(), self.prise.as_ref().filter(|p| p.actif && p.barre == n).map(|p| (p.cle.clone(), self.souris)))));
         if e == self.barres[n].empreinte { self.barres[n].s = Some(s); return; }
         self.barres[n].empreinte = e;
@@ -247,7 +248,7 @@ impl Ui {
         let ray = (h * 0.34).min(18.0);
         let op = self.cfg.opacite;
         let pas = 42.0 * k;
-        let verre = |g: &mut Gfx, r: R| { g.verre(r, ray, op, ptr.filter(|p| p.0 > r.x - 60.0 && p.0 < r.right() + 60.0)) };
+        let verre = |g: &mut Gfx, r: R| { g.verre(r, ray, op) };
         let sel = |x: &Zone| sur.as_ref() == Some(x);
 
         // droite : musique, applis cachées, réseau, son, heure
@@ -450,6 +451,13 @@ impl Ui {
     pub unsafe fn souris_bouge(&mut self, h: HWND) {
         if !self.suivi_souris { self.suivi_souris = true; SetTimer(Some(h), T_SURVOL, 16, None); }
     }
+    /// Mouvement signalé par Windows : la surbrillance suit sans attendre le prochain battement.
+    pub unsafe fn suit_souris(&mut self, h: HWND) {
+        // une souris de jeu envoie jusqu'à 1000 positions par seconde : une sur sept suffit
+        if self.vu_souris.elapsed().as_millis() < 7 { return; }
+        self.vu_souris = Instant::now();
+        self.tic_survol(h);
+    }
     /// Appelé à chaque image tant que la souris est sur la barre ou qu'un menu est ouvert.
     pub unsafe fn tic_survol(&mut self, h: HWND) {
         let mut p = POINT::default();
@@ -498,7 +506,7 @@ impl Ui {
 
     // ---- menu ----
     /// Les menus d'ajout et Démarrer restent ouverts jusqu'à un clic ailleurs, pour laisser taper une recherche.
-    pub fn fige(&self) -> bool { matches!(self.menu.zone, Some(Zone::Ajouter | Zone::Demarrer)) }
+    pub fn fige(&self) -> bool { matches!(self.menu.zone, Some(Zone::Ajouter | Zone::Demarrer | Zone::Recherche)) }
     /// Ouvre ou ferme un menu à recherche. Sans souris dessus (touche Windows), sur l'écran du curseur.
     pub unsafe fn bascule_recherche(&mut self, z: Zone) {
         if self.menu.zone.as_ref() == Some(&z) { self.ferme_menu(); return; }
@@ -509,12 +517,20 @@ impl Ui {
         self.choix = 0; self.arme = None;
         self.filtre.clear(); self.defile = 0;
         let (c, h) = (self.catalogue.clone(), self.menu.hwnd.0 as isize);
+        self.trouvailles.clear();
+        if z == Zone::Recherche {
+            self.oubli = None;
+            cherche::releve(&self.index, move || unsafe { let _ = PostMessageW(Some(hw(h)), WM_TROUVE, WPARAM(0), LPARAM(0)); });
+        }
+        self.toutes = false;
+        let (rec, ep) = (self.recents.clone(), (z == Zone::Demarrer).then(|| self.cfg.epingles.clone().unwrap_or_default()));
         // relu à chaque ouverture : une appli installée entre-temps apparaît
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let l = catalogue();
+            if let Some(e) = ep { let r = recents::lit(&l, &e); *rec.lock().unwrap() = r; }
             *c.lock().unwrap() = l;
-            let _ = PostMessageW(Some(hw(h)), WM_REVEIL, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hw(h)), WM_TROUVE, WPARAM(0), LPARAM(0));
         });
         self.souris_bouge(self.barres[n].hwnd);
         self.ouvre_menu(n, z);
@@ -526,16 +542,93 @@ impl Ui {
         if !f.is_empty() { v.sort_by_key(|e| !sans_accent(&e.1.nom).starts_with(&f)); }
         v
     }
+    /// Lignes qui tiennent sous le champ, sans toucher la barre.
+    fn place(&self) -> usize {
+        let b = &self.barres[self.menu.barre.min(self.barres.len() - 1)];
+        let h = (b.y - b.rc.top) as f32 / b.ech;
+        (((h * (1.0 - HAUT) - 72.0 - 3.0 * 26.0 - 40.0) / 42.0).max(3.0)) as usize
+    }
+    pub unsafe fn cherche(&mut self) {
+        if self.menu.zone != Some(Zone::Recherche) { if self.menu.zone.is_some() { self.rafraichit(); } return; }
+        // la sélection suit son résultat si la liste s'enrichit pendant qu'on choisit
+        let avant = if self.choix > 0 { self.trouvailles.get(self.choix).map(|t| t.ep.clone()) } else { None };
+        let c = self.catalogue.lock().unwrap().clone();
+        self.trouvailles = cherche::trouve(&self.filtre, &c, &self.index, self.place());
+        self.choix = avant.and_then(|e| self.trouvailles.iter().position(|t| t.ep == e)).unwrap_or(0);
+        self.dessine_menu(true);
+    }
+    unsafe fn m_recherche(&mut self, r: R, p: (f32, f32)) {
+        use cherche::Genre::*;
+        let c = R::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, 48.0);
+        loupe(&self.g, c.x + 24.0, c.cy(), 18.0, false);
+        let vide = self.filtre.is_empty();
+        let t = if vide { "Applis, fichiers, paramètres".to_string() } else { self.filtre.clone() };
+        let lt = self.g.largeur(&t, 18.0, 500);
+        let place = c.w - 66.0;
+        // un texte trop long glisse vers la gauche : on voit toujours ce qu'on tape
+        self.g.txt_defile(&t, R::new(c.x + 48.0, c.y, place, c.h), 18.0, 500, bl(if vide { 0.40 } else { 0.98 }), (lt - place + 4.0).max(0.0), lt.max(place) + 400.0);
+        self.g.rr(R::new(c.x + 48.0 + if vide { -3.0 } else { lt.min(place - 4.0) + 2.0 }, c.cy() - 11.0, 1.6, 22.0), 0.8, bl(0.85));
+        if vide { return; }
+        self.g.trait_((r.x + 18.0, r.y + 62.0), (r.right() - 18.0, r.y + 62.0), bl(0.09), 1.0);
+        let l = self.trouvailles.clone();
+        let mut y = r.y + 68.0;
+        if l.is_empty() {
+            let t = if self.index.lock().unwrap().fini { "Aucun résultat" } else { "Recherche…" };
+            self.g.txt(t, R::new(r.x, y, r.w, 42.0), 13.0, 500, Al::C, bl(0.55));
+            return;
+        }
+        let px = (26.0 * self.menu.ech).round() as i32;
+        let groupe = |g: cherche::Genre| match g { Appli => "Applis", Reglage => "Paramètres", _ => "Fichiers et dossiers" };
+        let mut avant = "";
+        for (i, t) in l.iter().enumerate() {
+            let g = groupe(t.genre);
+            if g != avant { avant = g; self.g.txt(g, R::new(r.x + 22.0, y + 3.0, 300.0, 20.0), 11.0, 600, Al::G, bl(0.5)); y += 26.0; }
+            let c = R::new(r.x + 8.0, y, r.w - 16.0, 42.0);
+            let s = c.has(p.0, p.1);
+            let ch = i == self.choix;
+            if ch || s { self.g.rr(c.inset(1.0), 11.0, bl(if ch { 0.15 } else { 0.07 })); }
+            // une icône par type de fichier suffit ; programmes et raccourcis ont chacun la leur
+            let ext = t.ep.nom.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
+            let cle = match t.genre { Dossier => "type:dossier".into(), Reglage => "type:reglage".into(), Fichier if !matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "appref-ms") => format!("type:{ext}"), Fichier => t.ep.chemin.to_lowercase(), Appli => cle_epingle(&t.ep) };
+            let source = if t.genre == Reglage { Epingle { aumid: "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into(), ..Default::default() } } else { t.ep.clone() };
+            let a = crate::applis::Appli { cle: cle.clone(), nom: t.ep.nom.clone(), epingle: Some(source), fens: vec![] };
+            let ic = self.ic.prend(&a, px);
+            self.icone(ic, &cle, &t.ep.nom, R::new(c.x + 12.0, c.y + 8.0, 26.0, 26.0), ch || s, if ch || s { 1.0 } else { 0.85 });
+            let fichier = matches!(t.genre, Fichier | Dossier);
+            let ln = if fichier { c.w * 0.54 } else { c.w - 170.0 };
+            self.g.txt(&t.ep.nom, R::new(c.x + 50.0, c.y, ln - 50.0, c.h), 13.5, 500, Al::G, bl(if ch || s { 1.0 } else { 0.86 }));
+            if fichier { self.g.txt(&t.detail, R::new(c.x + ln + 10.0, c.y, c.w - ln - 24.0, c.h), 11.5, 500, Al::D, bl(0.48)); }
+            self.menu.zones.push((c, Action::Lance(t.ep.clone())));
+            y += 42.0;
+        }
+    }
+    /// Libère les noms de fichiers deux minutes après la dernière recherche.
+    pub fn allege(&mut self) {
+        if self.menu.zone == Some(Zone::Recherche) { return; }
+        if self.oubli.map(|t| t.elapsed().as_secs() > 120).unwrap_or(false) { self.oubli = None; cherche::oublie(&self.index); }
+    }
     pub unsafe fn tape(&mut self, c: char) {
         if !self.fige() { return; }
         self.choix = 0;
-        match c { '\u{8}' => { self.filtre.pop(); } '\u{1b}' => { self.ferme_menu(); return; } '\r' => return, c if !c.is_control() && self.filtre.chars().count() < 40 => self.filtre.push(c), _ => {} }
+        match c { '\u{8}' => { self.filtre.pop(); } '\u{1b}' => { self.ferme_menu(); return; } '\r' => return, c if !c.is_control() && self.filtre.chars().count() < 60 => self.filtre.push(c), _ => {} }
         self.defile = 0;
-        self.dessine_menu(true);
+        if self.menu.zone == Some(Zone::Recherche) { self.cherche(); } else { self.dessine_menu(true); }
     }
     /// Flèches et Entrée. Rend l'appli à lancer, s'il y en a une.
     pub unsafe fn touche_menu(&mut self, v: VIRTUAL_KEY) -> Option<Epingle> {
         if !self.fige() { return None; }
+        if self.menu.zone == Some(Zone::Recherche) {
+            let n = self.trouvailles.len();
+            if n == 0 { return None; }
+            match v {
+                VK_RETURN => return self.trouvailles.get(self.choix).map(|t| t.ep.clone()),
+                VK_DOWN | VK_TAB => self.choix = (self.choix + 1) % n,
+                VK_UP => self.choix = (self.choix + n - 1) % n,
+                _ => return None,
+            }
+            self.dessine_menu(true);
+            return None;
+        }
         let (dem, l) = (self.menu.zone == Some(Zone::Demarrer), self.trouve());
         let pas = if dem { 2 } else { 1 };
         let max = l.len().saturating_sub(1);
@@ -577,7 +670,9 @@ impl Ui {
             }
             y += (ep.len().min(24)).div_ceil(8) as f32 * 76.0 + 10.0;
         }
+        if !cherche && !self.toutes { self.m_recents(r, p, y); self.pied(r, p); return; }
         self.g.txt(if cherche { "Résultats" } else { "Toutes les applis" }, R::new(r.x + 24.0, y, 200.0, 20.0), 12.0, 600, Al::G, bl(0.55));
+        if !cherche { self.bouton_toutes(r, p, y, "‹  Récents"); }
         y += 26.0;
         let l = self.trouve();
         let rangs = ((r.bottom() - 64.0 - y) / 42.0) as usize;
@@ -601,7 +696,65 @@ impl Ui {
             self.menu.zones.push((c, Action::Lance(e.clone())));
         }
         if tot > rangs { let h = rangs as f32 * 42.0; self.g.rr(R::new(r.right() - 10.0, y + h * self.defile as f32 / tot as f32, 3.0, (h * rangs as f32 / tot as f32).max(18.0)), 1.5, bl(0.3)); }
-        // pied : session et alimentation
+        self.pied(r, p);
+    }
+    pub unsafe fn bascule_toutes(&mut self) { self.toutes = !self.toutes; self.defile = 0; self.dessine_menu(true); }
+    unsafe fn bouton_toutes(&mut self, r: R, p: (f32, f32), y: f32, t: &str) {
+        let w = self.g.largeur(t, 12.0, 600) + 24.0;
+        let c = R::new(r.right() - 18.0 - w, y - 3.0, w, 26.0);
+        self.g.rr(c, 9.0, bl(if c.has(p.0, p.1) { 0.20 } else { 0.09 }));
+        self.g.txt(t, c, 12.0, 600, Al::C, bl(0.92));
+        self.menu.zones.push((c, Action::Toutes));
+    }
+    /// Applis, puis dossiers et fichiers récents côte à côte.
+    unsafe fn m_recents(&mut self, r: R, p: (f32, f32), mut y: f32) {
+        let q = self.recents.lock().unwrap().clone();
+        let titre = |g: &mut Gfx, t: &str, x: f32, y: f32| g.txt(t, R::new(x, y, 220.0, 20.0), 12.0, 600, Al::G, bl(0.55));
+        titre(&mut self.g, if q.applis.is_empty() { "Récents" } else { "Applis récentes" }, r.x + 24.0, y);
+        self.bouton_toutes(r, p, y, "Toutes les applis  ›");
+        y += 26.0;
+        if !q.lu { self.g.txt("Lecture…", R::new(r.x, y + 10.0, r.w, 40.0), 12.5, 500, Al::C, bl(0.55)); return; }
+        if !q.applis.is_empty() {
+            let px = (32.0 * self.menu.ech).round() as i32;
+            let w = (r.w - 32.0) / 8.0;
+            for (i, e) in q.applis.iter().take(8).enumerate() {
+                let c = R::new(r.x + 16.0 + i as f32 * w, y, w, 74.0);
+                let s = c.has(p.0, p.1);
+                if s { self.g.rr(c.inset(2.0), 12.0, bl(0.10)); }
+                let a = Appli { cle: cle_epingle(e), nom: e.nom.clone(), epingle: Some(e.clone()), fens: vec![] };
+                let act = s || self.ouv.iter().any(|o| epingle_de(o).map(|x| meme_appli(&x, e)).unwrap_or(false));
+                let ic = self.ic.prend(&a, px);
+                self.icone(ic, &format!("d{}", a.cle), &a.nom, R::new(c.cx() - 16.0, c.y + 9.0, 32.0, 32.0), act, if act { 1.0 } else { 0.75 });
+                self.g.txt(&e.nom, R::new(c.x + 4.0, c.y + 47.0, c.w - 8.0, 18.0), 10.5, 500, Al::C, bl(if s { 1.0 } else { 0.78 }));
+                self.menu.zones.push((c, Action::Lance(e.clone())));
+            }
+            y += 86.0;
+        }
+        let w = (r.w - 40.0) / 2.0;
+        let rangs = ((r.bottom() - 62.0 - y - 26.0) / 40.0).max(0.0) as usize;
+        if rangs == 0 { return; }
+        let pp = (22.0 * self.menu.ech).round() as i32;
+        for (k, (t, l, vide)) in [("Dossiers récents", &q.dossiers, "Aucun dossier récent"), ("Fichiers récents", &q.fichiers, "Aucun fichier récent")].into_iter().enumerate() {
+            let x = r.x + 16.0 + k as f32 * (w + 8.0);
+            titre(&mut self.g, t, x + 8.0, y);
+            if l.is_empty() { self.g.txt(vide, R::new(x + 8.0, y + 26.0, w - 16.0, 34.0), 12.0, 500, Al::G, bl(0.4)); }
+            for (i, (e, quand)) in l.iter().take(rangs).enumerate() {
+                let c = R::new(x, y + 26.0 + i as f32 * 40.0, w, 40.0);
+                let s = c.has(p.0, p.1);
+                if s { self.g.rr(c.inset(1.5), 10.0, bl(0.12)); }
+                let ext = e.nom.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
+                let cle = if k == 0 { "type:dossier".into() } else if matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url") { e.chemin.to_lowercase() } else { format!("type:{ext}") };
+                let a = Appli { cle: cle.clone(), nom: e.nom.clone(), epingle: Some(e.clone()), fens: vec![] };
+                let ic = self.ic.prend(&a, pp);
+                self.icone(ic, &cle, &e.nom, R::new(c.x + 9.0, c.y + 9.0, 22.0, 22.0), s, if s { 1.0 } else { 0.85 });
+                self.g.txt(&e.nom, R::new(c.x + 41.0, c.y, c.w - 112.0, c.h), 12.5, 500, Al::G, bl(if s { 1.0 } else { 0.86 }));
+                self.g.txt(&recents::depuis(*quand), R::new(c.right() - 76.0, c.y, 66.0, c.h), 11.0, 500, Al::D, bl(0.42));
+                self.menu.zones.push((c, Action::Lance(e.clone())));
+            }
+        }
+    }
+    /// Session et alimentation.
+    unsafe fn pied(&mut self, r: R, p: (f32, f32)) {
         let b = r.bottom() - 56.0;
         self.g.trait_((r.x + 18.0, b), (r.right() - 18.0, b), bl(0.09), 1.0);
         self.pictogramme(21, R::new(r.x + 24.0, b + 18.0, 20.0, 20.0), false, 0.85);
@@ -712,6 +865,7 @@ impl Ui {
     pub unsafe fn ferme_menu(&mut self) {
         self.gele = None;
         self.menage = None; self.bilan = None;
+        if self.menu.zone == Some(Zone::Recherche) { self.oubli = Some(Instant::now()); self.trouvailles.clear(); }
         if self.menu.zone.take().is_none() { return; }
         self.reg.details.store(false, Relaxed);
         for v in self.menu.vignettes.drain(..) { let _ = DwmUnregisterThumbnail(v); }
@@ -787,16 +941,18 @@ impl Ui {
         let mut s = match self.menu.s.take() { Some(s) if s.w == pw && s.h == ph => s, _ => Surface::new(self.menu.hwnd, pw, ph) };
         let b = &self.barres[self.menu.barre.min(self.barres.len() - 1)];
         // Démarrer s'ouvre au milieu de l'écran, comme la barre ; les autres au-dessus de leur icône
-        let cx = if z == Zone::Demarrer { (b.rc.right - b.rc.left) as f32 / 2.0 / ech } else { b.zones.iter().find(|r| r.1 == z).map(|r| r.0.cx()).unwrap_or(0.0) };
+        let cx = if matches!(z, Zone::Demarrer | Zone::Recherche) { (b.rc.right - b.rc.left) as f32 / 2.0 / ech } else { b.zones.iter().find(|r| r.1 == z).map(|r| r.0.cx()).unwrap_or(0.0) };
         self.menu.x = (b.x + ((cx - tw / 2.0) * ech) as i32).clamp(b.rc.left, (b.rc.right - pw).max(b.rc.left));
-        self.menu.y = b.y - ph + (OMBRE * ech) as i32 - (0.0 * ech) as i32;
+        self.menu.y = b.y - ph + (OMBRE * ech) as i32;
+        // la recherche garde son champ au même endroit et s'allonge vers le bas
+        if z == Zone::Recherche { self.menu.y = b.rc.top + ((b.y - b.rc.top) as f32 * HAUT) as i32; }
         self.menu.w = tw; self.menu.h = th;
         self.menu.zones.clear();
         self.menu.vdef.clear();
         self.g.debut(&s, ech);
         let r = R::new(OMBRE, OMBRE, w, h);
         let p = (ptr.0 + OMBRE, ptr.1 + OMBRE);
-        self.g.verre(r, 18.0, (self.cfg.opacite + 0.16).min(0.97), Some(p).filter(|p| r.has(p.0, p.1)));
+        self.g.verre(r, 18.0, (self.cfg.opacite + 0.16).min(0.97));
         match &z {
             Zone::Perf if self.menage.is_some() => self.m_menage(r, p),
             Zone::Perf => self.m_perf(r, p),
@@ -805,13 +961,13 @@ impl Ui {
             Zone::Heure => self.m_agenda(r, p),
             Zone::Ajouter => self.m_ajouter(r, p),
             Zone::Demarrer => self.m_demarrer(r, p),
+            Zone::Recherche => self.m_recherche(r, p),
             Zone::Son => self.m_son(r, p),
             Zone::Reseau => self.m_reseau(r, p),
             Zone::Batterie => self.m_batterie(r),
             Zone::Groupe(g) => { let g = g.clone(); self.m_groupe(r, p, &g) }
             Zone::Cachees => self.m_cachees(r, p),
             Zone::Epinglee(c) | Zone::Ouverte(c) => { let c = c.clone(); self.m_fenetres(r, p, &c) }
-            _ => {}
         }
         self.g.fin(&mut s);
         self.menu.s = Some(s);
@@ -823,7 +979,12 @@ impl Ui {
             Zone::Perf if self.menage.is_some() => (372.0, 114.0 + (self.menage.as_ref().unwrap().len().clamp(1, MENAGE)) as f32 * 32.0),
             Zone::Perf => { let m = self.perf.lock().unwrap(); (372.0, 28.0 + (if m.gpu.is_some() { 3.0 } else { 2.0 }) * 58.0 + 48.0 + if m.top.is_empty() { 0.0 } else { 14.0 + m.top.len() as f32 * 24.0 } + 48.0) }
             Zone::Ia => { let l = self.ia.lock().unwrap(); (340.0, 24.0 + 46.0 + l.iter().map(haut_ia).sum::<f32>().max(48.0)) }
-            Zone::Demarrer => { let b = &self.barres[self.menu.barre.min(self.barres.len() - 1)]; let hmax = (b.y - b.rc.top) as f32 / b.ech - 24.0; (680.0, 660.0f32.min(hmax)) }
+            Zone::Demarrer => { let b = &self.barres[self.menu.barre.min(self.barres.len() - 1)]; let hmax = (b.y - b.rc.top) as f32 / b.ech - 24.0; (680.0, 720.0f32.min(hmax)) }
+            Zone::Recherche => (620.0, if self.filtre.is_empty() { 64.0 } else {
+                let l = &self.trouvailles;
+                let g = (0..l.len()).filter(|&i| i == 0 || cherche::section(l[i].genre) != cherche::section(l[i - 1].genre)).count();
+                76.0 + g as f32 * 26.0 + l.len().max(1) as f32 * 42.0
+            }),
             Zone::Ajouter => (340.0, 68.0 + LIGNES as f32 * 40.0),
             Zone::Musique => (400.0, 166.0),
             Zone::Groupe(g) => { let n = self.membres(g).len().max(1); let c = colonnes(n); (c as f32 * 84.0 + 20.0, n.div_ceil(c) as f32 * 78.0 + 42.0) }
@@ -834,7 +995,6 @@ impl Ui {
             Zone::Cachees => { let n = zone::liste().len().max(1); let c = colonnes(n); if zone::liste().is_empty() { (230.0, 52.0) } else { ((c as f32 * 40.0 + 20.0).max(170.0), n.div_ceil(c) as f32 * 40.0 + 38.0) } }
             Zone::Epinglee(c) | Zone::Ouverte(c) if self.menu.nb == 0 && self.appli(c).map(|a| a.fens.is_empty()).unwrap_or(true) => (230.0, 104.0),
             Zone::Epinglee(c) | Zone::Ouverte(c) => { let n = self.appli(c).map(|a| a.fens.len()).unwrap_or(1).clamp(1, 5).max(self.menu.nb); (n as f32 * 220.0 + 16.0, 218.0) }
-            _ => (200.0, 60.0),
         }
     }
 
@@ -1260,6 +1420,7 @@ impl Ui {
     }
     pub unsafe fn molette(&mut self, d: i32, z: Option<Zone>) {
         let z = z.or_else(|| self.menu.zone.clone());
+        if self.menu.zone == Some(Zone::Recherche) { return; }
         if self.fige() { self.arme = None; let q = if self.menu.zone == Some(Zone::Demarrer) { 2 } else { 3 }; self.defile = if d > 0 { self.defile.saturating_sub(q) } else { self.defile + q }; self.dessine_menu(true); return; }
         match z {
             Some(Zone::Son) | Some(Zone::Musique) => { let v = self.son.map(|s| s.0).unwrap_or(0.0); self.volume((v * 50.0).round() / 50.0 + d.signum() as f32 * 0.02); }
@@ -1453,7 +1614,7 @@ impl Ui {
             ecrit_image(self.barres[i].s.as_mut().unwrap(), &format!("{dossier}/barre_assortie{i}.bgra"));
             self.barres[i].fond = None;
         }
-        let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees];
+        let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Recherche, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees];
         if let Some(a) = self.ouv.first() { l.push(Zone::Ouverte(a.cle.clone())); }
         for z in l {
             let n = format!("{z:?}").split('(').next().unwrap().to_lowercase();
