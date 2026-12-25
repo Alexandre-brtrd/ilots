@@ -1,0 +1,675 @@
+#![windows_subsystem = "windows"]
+#![allow(unsafe_op_in_unsafe_fn, clippy::missing_safety_doc)]
+//! Îlots : une barre des tâches en verre sombre pour Windows.
+mod applis; mod audio; mod config; mod demo; mod gfx; mod ia; mod media; mod menage; mod perf; mod rapides; mod ui; mod util; mod windows_bar; mod zone;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+use ui::*;
+use util::*;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    static CENTRE: Cell<isize> = const { Cell::new(0) };
+    static M_SHELL: Cell<u32> = const { Cell::new(0) };
+    static M_BARRE: Cell<u32> = const { Cell::new(0) };
+    static GARDIEN: Cell<isize> = const { Cell::new(0) };
+    static DEPART: Cell<Option<Instant>> = const { Cell::new(None) };
+    static RESERVES: RefCell<Vec<(isize, RECT, i32)>> = const { RefCell::new(vec![]) };
+    static FIN: Cell<bool> = const { Cell::new(false) };
+    static TIC: Cell<u32> = const { Cell::new(0) };
+}
+/// Accès à l'état. Rend None si on est déjà dedans (message imbriqué) : le prochain tic rattrapera.
+fn avec<T>(f: impl FnOnce(&mut Ui) -> T) -> Option<T> { UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.as_mut().map(f))) }
+fn centre() -> HWND { applis::hw(CENTRE.get()) }
+
+unsafe fn fenetre(classe: PCWSTR, nom: PCWSTR, style: WINDOW_EX_STYLE) -> HWND {
+    let hi = GetModuleHandleW(None).unwrap();
+    CreateWindowExW(style, classe, nom, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None).unwrap_or_default()
+}
+unsafe fn cree_barre() -> HWND { fenetre(windows_bar::CLASSE_BARRE, w!("Îlots"), WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES) }
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a = |i: usize| args.get(i).map(|s| s.as_str()).unwrap_or("");
+    if a(0) == "--ligne-etat" { ia::ligne_etat(); return; }
+    std::panic::set_hook(Box::new(|i| config::journal(&format!("erreur interne : {i}"))));
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        match a(0) {
+            "--gardien" => { windows_bar::gardien(a(1).parse().unwrap_or(0)); return; }
+            "--restaurer" => { windows_bar::rend(); return; }
+            "--quitter" => {
+                if let Ok(h) = FindWindowW(w!("IlotsCentre"), None) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+                return;
+            }
+            "--brancher-claude" => { let r = ia::branche_claude(); println!("{}", r.unwrap_or_else(|e| e)); return; }
+            _ => {}
+        }
+        let demo = a(0) == "--demo";
+        if a(0).is_empty() && propose_installation() { return; }
+        let _verrou = CreateMutexW(None, true, w!("Local\\IlotsUnique"));
+        if !demo && GetLastError() == ERROR_ALREADY_EXISTS { return; }
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        menus_sombres();
+        classes();
+        let (mut cfg, cfg_ok) = config::lit();
+        if !demo && (cfg.epingles.is_none() || cfg.reprise < 3) {
+            // la première version oubliait les applis du Store : on reprend tout, sans perdre les ajouts faits depuis
+            let mut l = applis::importe_epingles();
+            for e in cfg.epingles.take().unwrap_or_default() {
+                if !l.iter().any(|x| applis::cle_epingle(x) == applis::cle_epingle(&e) || applis::meme_appli(x, &e)) { l.push(e); }
+            }
+            cfg.epingles = Some(l);
+            cfg.reprise = 3;
+            if cfg_ok { config::ecrit(&cfg); }
+        }
+        // explorateur WinRust installé : il prend la place de celui de Windows dans la barre, une seule fois
+        let nv = format!("{}\\winrust-files\\rs-files.exe", std::env::var("ProgramFiles").unwrap_or_default());
+        if !demo && !cfg.explorateur_vu && std::path::Path::new(&nv).exists() {
+            let e = config::Epingle { nom: "Explorateur WinRust".into(), exe: nv.clone(), ..Default::default() };
+            let l = cfg.epingles.get_or_insert_with(Vec::new);
+            l.retain(|x| !x.exe.eq_ignore_ascii_case(&nv));
+            match l.iter().position(|x| x.exe.to_lowercase().ends_with("\\explorer.exe")) { Some(i) => l[i] = e, None => l.insert(0, e) }
+            cfg.explorateur = nv;
+            cfg.explorateur_vu = true;
+            if cfg_ok { config::ecrit(&cfg); }
+        }
+        let g = match gfx::Gfx::new(&cfg.police) {
+            Ok(g) => g,
+            Err(e) => { config::journal(&format!("Direct2D indisponible : {e}")); MessageBoxW(None, w!("Îlots ne peut pas dessiner sur ce PC (Direct2D indisponible)."), w!("Îlots"), MB_ICONERROR); return; }
+        };
+        let c = fenetre(w!("IlotsCentre"), w!("Îlots"), WS_EX_TOOLWINDOW);
+        CENTRE.set(c.0 as isize);
+        let menu = fenetre(w!("IlotsMenu"), w!(""), WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let vign = fenetre(w!("IlotsVignettes"), w!(""), WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let h = CENTRE.get();
+        let reveil = move || { let _ = PostMessageW(Some(applis::hw(h)), WM_REVEIL, WPARAM(0), LPARAM(0)); };
+        let ic = applis::Icones::new(reveil);
+        if demo { demo::joue(cfg, g, menu, vign, ic, a(1), cree_barre); return; }
+
+        let pf = perf::demarre(reveil);
+        let ia = ia::demarre(pf.1.clone(), cfg.releve_claude_min, reveil);
+        let me = media::demarre(reveil);
+        let ra = rapides::demarre(reveil);
+        if !cfg.raccourci_claude { rapides::raccourci_claude(&cfg.dossier_claude); cfg.raccourci_claude = true; if cfg_ok { config::ecrit(&cfg); } }
+        let ui = Ui::new(cfg, cfg_ok, g, menu, vign, ic, pf, ia, me, ra);
+        UI.with(|u| *u.borrow_mut() = Some(ui));
+        avec(|u| { u.ajuste_ecrans(cree_barre); u.maj_son(); u.maj_fenetres(); u.maj_tourne(); });
+
+        // le gardien d'abord : à partir d'ici, tout arrêt rend la barre de Windows
+        match windows_bar::lance_gardien() { Some(g) => GARDIEN.set(g.0 as isize), None => { config::journal("gardien impossible à lancer, on s'arrête là"); return; } }
+        windows_bar::masque();
+        reserve();
+        if avec(|u| u.cfg.applis_cachees).unwrap_or(false) { DEPART.set(Some(Instant::now())); zone::cree(c); }
+        M_SHELL.set(RegisterWindowMessageW(w!("SHELLHOOK")));
+        M_BARRE.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        let _ = RegisterShellHookWindow(c);
+        let f = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(evenement), 0, 0, f);
+        surveille_explorer();
+        touche_windows::demarre(c.0 as isize);
+        SetTimer(Some(c), T_LENT, 1000, None);
+        avec(|u| { u.verifie_jeu(); u.dessine_barres(); });
+        config::journal("démarrée");
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 { let _ = TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+}
+
+fn dossier_installe() -> std::path::PathBuf { std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs").join("Ilots") }
+/// Lancée depuis un autre dossier (Téléchargements...) : propose de s'installer. Vrai si la copie installée prend le relais.
+unsafe fn propose_installation() -> bool {
+    let Ok(moi) = std::env::current_exe() else { return false };
+    let d = dossier_installe();
+    if moi.parent() == Some(d.as_path()) || std::env::var_os("ILOTS_DOSSIER").is_some() { return false; }
+    let r = MessageBoxW(None, w!("Installer Îlots et le lancer à chaque démarrage de Windows ?\n\nOui : installe et lance.\nNon : simple essai, sans rien installer.\n\nPour revenir à la barre Windows : clic droit sur l’heure, puis Quitter."), w!("Îlots"), MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND);
+    if r == IDNO { return false; }
+    if r != IDYES { return true; }
+    // une version déjà lancée laisse la place
+    if let Ok(h) = FindWindowW(w!("IlotsCentre"), None) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
+    let cible = d.join("ilots.exe");
+    let _ = std::fs::create_dir_all(&d);
+    let mut res = std::fs::copy(&moi, &cible);
+    for _ in 0..20 { if res.is_ok() { break; } std::thread::sleep(Duration::from_millis(300)); res = std::fs::copy(&moi, &cible); }
+    if let Err(e) = res { MessageBoxW(None, &hs(&format!("L’installation a échoué : {e}")), w!("Îlots"), MB_ICONERROR | MB_SETFOREGROUND); return true; }
+    ecrit_demarrage(&cible);
+    let _ = std::process::Command::new(&cible).spawn();
+    true
+}
+unsafe fn desinstalle() {
+    if MessageBoxW(None, w!("Désinstaller Îlots ? La barre Windows revient, et Îlots ne se lancera plus au démarrage."), w!("Îlots"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES { return; }
+    let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, DEMARRAGE, w!("Ilots"));
+    ia::debranche_claude();
+    quitte();
+    MessageBoxW(None, w!("C’est fait. Tu peux supprimer le dossier qui va s’ouvrir, et celui des réglages (%APPDATA%\\Ilots) si tu veux tout effacer."), w!("Îlots"), MB_ICONINFORMATION | MB_SETFOREGROUND);
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.display().to_string())) { ShellExecuteW(None, None, &hs(&d), None, None, SW_SHOWNORMAL); }
+}
+
+unsafe fn classes() {
+    let hi: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+    let cur = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+    let noir = windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0);
+    for (n, p) in [(windows_bar::CLASSE_BARRE, p_barre as unsafe extern "system" fn(_, _, _, _) -> _), (w!("IlotsMenu"), p_menu), (w!("IlotsVignettes"), p_vign), (w!("IlotsCentre"), p_centre)] {
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(p), hInstance: hi, lpszClassName: n, hCursor: cur, hbrBackground: noir, ..Default::default() });
+    }
+}
+/// Menus contextuels sombres, comme ceux de Windows 11 en mode sombre.
+unsafe fn menus_sombres() {
+    let Ok(l) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+    if let Some(f) = GetProcAddress(l, PCSTR(135 as *const u8)) { let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f); f(2); }
+    if let Some(f) = GetProcAddress(l, PCSTR(136 as *const u8)) { let f: unsafe extern "system" fn() = std::mem::transmute(f); f(); }
+}
+/// Réserve la place de la barre pour que les fenêtres agrandies s'arrêtent au-dessus.
+unsafe fn reserve() {
+    let Some(l) = avec(|u| u.reserves()) else { return };
+    let l: Vec<_> = l.into_iter().map(|(h, r, n)| (h.0 as isize, r, n)).collect();
+    let avant = RESERVES.with(|r| std::mem::replace(&mut *r.borrow_mut(), l.clone()));
+    for (h, rc, n) in l {
+        let mut a = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: applis::hw(h), uCallbackMessage: WM_BARRE_APPLI, uEdge: ABE_BOTTOM, ..Default::default() };
+        if !avant.iter().any(|x| x.0 == h) { SHAppBarMessage(ABM_NEW, &mut a); }
+        a.rc = RECT { top: rc.bottom - n, ..rc };
+        SHAppBarMessage(ABM_QUERYPOS, &mut a);
+        a.rc.top = a.rc.bottom - n;
+        SHAppBarMessage(ABM_SETPOS, &mut a);
+    }
+}
+unsafe fn libere(h: HWND) {
+    let mut a = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: h, ..Default::default() };
+    SHAppBarMessage(ABM_REMOVE, &mut a);
+    RESERVES.with(|r| r.borrow_mut().retain(|x| x.0 != h.0 as isize));
+}
+unsafe fn surveille_explorer() {
+    if let Some(h) = windows_bar::vraie_barre() {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(evenement), pid, 0, WINEVENT_OUTOFCONTEXT);
+    }
+}
+unsafe extern "system" fn evenement(_: HWINEVENTHOOK, e: u32, h: HWND, o: i32, _: i32, _: u32, _: u32) {
+    if FIN.get() { return; }
+    if e == EVENT_SYSTEM_FOREGROUND { avec(|u| { u.verifie_jeu(); if !u.en_jeu { u.maj_fenetres(); u.dessine_barres(); } }); }
+    // Windows essaie de remontrer sa barre (menu Démarrer, notification...) : on la recache
+    else if o == 0 && matches!(classe(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") { windows_bar::recache(); }
+}
+unsafe fn refait_ecrans() {
+    if let Some(trop) = avec(|u| { u.ferme_menu(); let t = u.ajuste_ecrans(cree_barre); u.verifie_jeu(); u.dessine_barres(); t }) {
+        for h in trop { libere(h); let _ = DestroyWindow(h); }
+        reserve();
+    }
+}
+unsafe fn quitte() {
+    // rien ne doit recacher la barre de Windows une fois rendue
+    if FIN.replace(true) { return; }
+    touche_windows::WIN_E.store(false, std::sync::atomic::Ordering::Relaxed);
+    touche_windows::ACTIF.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = KillTimer(Some(centre()), T_LENT);
+    let l: Vec<isize> = RESERVES.with(|r| r.borrow().iter().map(|x| x.0).collect());
+    for h in l { let _ = ShowWindow(applis::hw(h), SW_HIDE); libere(applis::hw(h)); }
+    zone::detruit();
+    windows_bar::rend();
+    config::journal("arrêt normal");
+    PostQuitMessage(0);
+}
+
+unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if FIN.get() { return DefWindowProcW(h, m, w, l); }
+    match m {
+        WM_TIMER if w.0 == T_LENT => {
+            let n = TIC.get().wrapping_add(1);
+            TIC.set(n);
+            let jeu = avec(|u| {
+                u.verifie_jeu();
+                if u.en_jeu { return true; }
+                u.maj_son(); u.maj_fenetres();
+                if n % 3 == 0 { u.maj_tourne(); }
+                if n % 5 == 0 && u.menu.zone.is_none() { u.au_dessus(); }
+                u.rafraichit();
+                false
+            }).unwrap_or(true);
+            // en jeu, la touche Windows reste celle de Windows
+            touche_windows::ACTIF.store(!jeu && avec(|u| u.cfg.menu_demarrer).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            touche_windows::WIN_E.store(!jeu && avec(|u| !u.cfg.explorateur.is_empty()).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            if !jeu { zone::devant(); windows_bar::recache(); }
+            if WaitForSingleObject(HANDLE(GARDIEN.get() as *mut _), 0) == WAIT_OBJECT_0 {
+                if let Some(g) = windows_bar::lance_gardien() { let _ = CloseHandle(HANDLE(GARDIEN.replace(g.0 as isize) as *mut _)); }
+            }
+        }
+        WM_REVEIL => { avec(|u| u.rafraichit()); }
+        zone::WM_ZONE => { avec(|u| if u.menu.zone == Some(Zone::Cachees) { u.rafraichit(); }); }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => { SetTimer(Some(h), 9, 600, None); }
+        WM_SETTINGCHANGE if w.0 == 0x2F => {}
+        WM_TIMER if w.0 == 9 => { let _ = KillTimer(Some(h), 9); refait_ecrans(); }
+        WM_FERMEE => {
+            let f = applis::hw(l.0);
+            if IsWindow(Some(f)).as_bool() && IsWindowVisible(f).as_bool() {
+                let p = GetLastActivePopup(f);
+                if p != f || !IsWindowEnabled(f).as_bool() { avec(|u| { u.fermees.remove(&l.0); u.ferme_menu(); }); applis::active(f); }
+            }
+            avec(|u| { u.maj_fenetres(); u.maj_tourne(); u.rafraichit(); u.suit_fenetres(); });
+        }
+        touche_windows::WM_EXPLORER => if let Some(e) = avec(|u| u.cfg.explorateur.clone()) { lance(e, String::new()); },
+        touche_windows::WM_DEMARRER => ouvre_recherche(Zone::Demarrer),
+        WM_CLOSE => quitte(),
+        WM_ENDSESSION if w.0 != 0 => quitte(),
+        WM_QUERYENDSESSION => return LRESULT(1),
+        _ if m != 0 && m == M_SHELL.get() => {
+            avec(|u| {
+                match w.0 as u32 { 0x8006 => { u.clignote.insert(l.0); } 6 if u.clignote.contains(&l.0) && u.actif == l.0 => { u.clignote.remove(&l.0); } _ => {} }
+                if !u.en_jeu { u.maj_fenetres(); u.dessine_barres(); }
+            });
+        }
+        _ if m != 0 && m == M_BARRE.get() => {
+            // notre propre annonce au démarrage ne compte pas ; ensuite, c'est Explorer qui a redémarré
+            if DEPART.get().map(|d| d.elapsed() > Duration::from_secs(4)).unwrap_or(true) {
+                config::journal("Explorer a redémarré");
+                windows_bar::masque();
+                RESERVES.with(|r| r.borrow_mut().clear());
+                reserve();
+                surveille_explorer();
+                zone::devant();
+            }
+        }
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
+fn xy(l: LPARAM) -> (i32, i32) { (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32) }
+
+unsafe extern "system" fn p_barre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_MOUSEMOVE => { avec(|u| u.souris_bouge(h)); }
+        WM_TIMER if w.0 == T_SURVOL => { avec(|u| u.tic_survol(h)); }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN => {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            if avec(|u| { u.souris_bouge(h); u.prend(p.x, p.y) }).unwrap_or(false) { SetCapture(h); }
+        }
+        WM_CAPTURECHANGED => { avec(|u| if u.prise.take().is_some() { u.redessine_tout(); }); }
+        WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => {
+            if m == WM_LBUTTONUP {
+                let glisse = avec(|u| u.lache()).unwrap_or(false);
+                let _ = ReleaseCapture();
+                if glisse { return LRESULT(0); }
+            }
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let z = avec(|u| u.zone_ecran(p.x, p.y)).flatten();
+            match (m, z) {
+                (WM_RBUTTONUP, Some(Zone::Demarrer)) => touches(&[VK_LWIN, VK_X]),
+                (WM_RBUTTONUP, z) => menu_contexte(h, z),
+                (WM_MBUTTONUP, Some(Zone::Epinglee(c) | Zone::Ouverte(c))) => nouvelle(&c),
+                (WM_MBUTTONUP, _) => {}
+                (_, Some(z)) => execute(Action::Clic(z)),
+                _ => {}
+            }
+        }
+        WM_MOUSEWHEEL => {
+            let (x, y) = xy(l);
+            avec(|u| { let z = u.zone_ecran(x, y); u.molette((w.0 >> 16) as i16 as i32, z) });
+        }
+        WM_DROPFILES => {
+            let d = HDROP(w.0 as *mut _);
+            for i in 0..DragQueryFileW(d, u32::MAX, None) {
+                let mut b = [0u16; 1024];
+                DragQueryFileW(d, i, Some(&mut b));
+                if let Some(e) = applis::epingle_fichier(&wz(&b)) { avec(|u| u.ajoute(e, false)); }
+            }
+            DragFinish(d);
+        }
+        WM_BARRE_APPLI => {
+            if w.0 as u32 == ABN_FULLSCREENAPP { avec(|u| u.verifie_jeu()); }
+        }
+        WM_CLOSE => {} // Alt+F4 ne ferme pas la barre
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
+unsafe extern "system" fn p_menu(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_TIMER if w.0 == T_ANIME => { avec(|u| u.tic_anime()); }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN => {
+            let (x, y) = xy(l);
+            avec(|u| { let a = u.action_menu(x, y); if matches!(a, Action::Volume | Action::Position | Action::Luminosite) { u.commence_glisse(a); } });
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK | WM_MBUTTONUP => {
+            let (x, y) = xy(l);
+            let a = avec(|u| u.action_menu(x, y)).unwrap_or(Action::Rien);
+            match (&a, m) {
+                (Action::Cachee(hw, id), _) => {
+                    if let Some(i) = zone::liste().into_iter().find(|i| i.hwnd == *hw && i.id == *id) {
+                        zone::clic(&i, if m == WM_RBUTTONUP { &[WM_RBUTTONDOWN, WM_RBUTTONUP] } else { &[WM_LBUTTONDOWN, WM_LBUTTONUP] });
+                        // clic droit : notre menu reste visible pendant que celui de l'appli est ouvert
+                        if m == WM_RBUTTONUP { avec(|u| u.gele(i.pid)); } else { avec(|u| u.ferme_menu()); }
+                    }
+                }
+                (Action::Clic(z @ Zone::Epinglee(_)), WM_RBUTTONUP) => { let b = avec(|u| u.barres.first().map(|b| b.hwnd)).flatten().unwrap_or(h); menu_contexte(b, Some(z.clone())); }
+                (Action::Clic(Zone::Epinglee(c)), WM_MBUTTONUP) => nouvelle(c),
+                (Action::Fenetre(f), WM_MBUTTONUP) => execute(Action::Ferme(*f)),
+                (_, WM_LBUTTONUP) => execute(a),
+                _ => {}
+            }
+        }
+        WM_MOUSEWHEEL => { avec(|u| u.molette((w.0 >> 16) as i16 as i32, None)); }
+        WM_KEYDOWN => { if let Some(Some(e)) = avec(|u| u.touche_menu(VIRTUAL_KEY(w.0 as u16))) { execute(Action::Lance(e)); } }
+        WM_CHAR => { if let Some(c) = char::from_u32(w.0 as u32) { avec(|u| u.tape(c)); } }
+        // clic ailleurs : le menu se ferme, sauf si le clic vient de son propre bouton
+        WM_ACTIVATE if w.0 & 0xFFFF == 0 => { avec(|u| if u.fige() && u.zone_souris().map(|z| z.1) != u.menu.zone { u.ferme_menu(); }); }
+        WM_REVEIL => { avec(|u| u.rafraichit()); }
+        WM_CLOSE => {}
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
+/// Les aperçus laissent passer la souris vers le menu.
+unsafe extern "system" fn p_vign(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_NCHITTEST { return LRESULT(HTTRANSPARENT as isize); }
+    if m == WM_CLOSE { return LRESULT(0); }
+    DefWindowProcW(h, m, w, l)
+}
+
+/// Ferme une fenêtre comme le ferait sa croix.
+unsafe fn ferme_fenetre(h: isize) {
+    let w = applis::hw(h);
+    if let Err(e) = PostMessageW(Some(w), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) {
+        if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+            // appli lancée en administrateur : Windows bloque l'ordre, on passe par une autorisation
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            avec(|u| u.ferme_menu());
+            std::thread::spawn(move || { let _ = ShellExecuteW(None, w!("runas"), w!("taskkill.exe"), &hs(&format!("/pid {pid}")), None, SW_HIDE); });
+        }
+        return;
+    }
+    avec(|u| u.retire_fenetre(h));
+    // si l'appli demande « Enregistrer ? », sa question passe devant au lieu de rester cachée
+    let c = CENTRE.get();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        unsafe { let _ = PostMessageW(Some(applis::hw(c)), WM_FERMEE, WPARAM(0), LPARAM(h)); }
+    });
+}
+/// Quitte une appli pour de bon : ses fenêtres se ferment comme avec la croix, puis ce qui reste en arrière-plan s'arrête.
+unsafe fn quitte_appli(cle: &str) {
+    let Some(a) = avec(|u| u.appli(cle).cloned()).flatten() else { return };
+    // dans un groupe, le menu reste ouvert pour en quitter plusieurs
+    avec(|u| if !matches!(u.menu.zone, Some(Zone::Groupe(_))) { u.ferme_menu(); u.tait = u.zone_souris(); });
+    let cibles = menage::cibles(&a);
+    // Steam a son propre ordre d'arrêt, qui termine proprement les téléchargements
+    if let Some(s) = cibles.iter().find(|c| c.1.to_lowercase().ends_with("\\steam.exe")) { lance(s.1.clone(), "-shutdown".into()); }
+    else {
+        for f in &a.fens { ferme_fenetre(f.h); }
+        let av = !a.fens.is_empty();
+        let c = CENTRE.get();
+        std::thread::spawn(move || unsafe {
+            menage::acheve(cibles, av);
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = PostMessageW(Some(applis::hw(c)), WM_FERMEE, WPARAM(0), LPARAM(0));
+        });
+    }
+}
+const WM_FERMEE: u32 = WM_APP + 13;
+unsafe fn nouvelle(c: &str) {
+    let a = avec(|u| u.appli(c).cloned()).flatten();
+    if let Some(a) = a { if let Some(e) = a.epingle.clone().or_else(|| applis::epingle_de(&a)) { applis::demarre(&e); } }
+}
+/// Menus où l'on tape : ils doivent recevoir le clavier, donc passer au premier plan.
+unsafe fn ouvre_recherche(z: Zone) {
+    let Some(Some(h)) = avec(|u| { u.bascule_recherche(z); u.menu.zone.is_some().then_some(u.menu.hwnd) }) else { return };
+    if !SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h {
+        // Windows réserve le premier plan à l'appli active : on s'y rattache le temps de le prendre
+        let (moi, lui) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+        if lui != 0 && lui != moi { let _ = AttachThreadInput(moi, lui, true); let _ = SetForegroundWindow(h); let _ = AttachThreadInput(moi, lui, false); }
+    }
+    let _ = SetFocus(Some(h));
+}
+/// Touche Windows seule : ouvre notre menu. Les combinaisons (Win+E, Win+D...) passent intactes.
+mod touche_windows {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
+    pub static ACTIF: AtomicBool = AtomicBool::new(false);
+    static CIBLE: AtomicIsize = AtomicIsize::new(0);
+    static SEULE: AtomicBool = AtomicBool::new(false);
+    static WIN: AtomicBool = AtomicBool::new(false);
+    static E_PRIS: AtomicBool = AtomicBool::new(false);
+    /// Win+E ouvre l'explorateur choisi.
+    pub static WIN_E: AtomicBool = AtomicBool::new(false);
+    pub const WM_EXPLORER: u32 = WM_APP + 14;
+    pub const WM_DEMARRER: u32 = WM_APP + 12;
+    pub fn demarre(h: isize) {
+        CIBLE.store(h, Relaxed);
+        // un fil dédié : le clavier ne doit jamais attendre le dessin
+        std::thread::spawn(|| unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            let Ok(_k) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(clavier), GetModuleHandleW(None).ok().map(|m| m.into()), 0) else { return };
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).0 > 0 { DispatchMessageW(&m); }
+        });
+    }
+    unsafe extern "system" fn clavier(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if n == 0 {
+            let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+            if k.flags.0 & LLKHF_INJECTED.0 == 0 {
+                let bas = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN;
+                if k.vkCode == VK_LWIN.0 as u32 || k.vkCode == VK_RWIN.0 as u32 { WIN.store(bas, Relaxed); }
+                else if k.vkCode == VK_E.0 as u32 {
+                    let seul = [VK_CONTROL, VK_MENU, VK_SHIFT].iter().all(|v| GetAsyncKeyState(v.0 as i32) >= 0);
+                    if bas && WIN.load(Relaxed) && WIN_E.load(Relaxed) && seul {
+                        if !E_PRIS.swap(true, Relaxed) { SEULE.store(false, Relaxed); touches(&[VIRTUAL_KEY(0xE8)]); let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), WM_EXPLORER, WPARAM(0), LPARAM(0)); }
+                        return LRESULT(1);
+                    }
+                    if !bas && E_PRIS.swap(false, Relaxed) { return LRESULT(1); }
+                }
+            }
+        }
+        if n == 0 && ACTIF.load(Relaxed) {
+            let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+            let win = k.vkCode == VK_LWIN.0 as u32 || k.vkCode == VK_RWIN.0 as u32;
+            let bas = w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN;
+            // les touches simulées (dont les nôtres) ne comptent pas
+            if k.flags.0 & LLKHF_INJECTED.0 == 0 {
+                if win && bas { if !SEULE.load(Relaxed) { SEULE.store([VK_CONTROL, VK_MENU, VK_SHIFT].iter().all(|v| GetAsyncKeyState(v.0 as i32) >= 0), Relaxed); } }
+                else if win { if SEULE.swap(false, Relaxed) {
+                    // une touche sans effet glissée avant le relâchement : Windows n'ouvre pas son propre menu
+                    touches(&[VIRTUAL_KEY(0xE8)]);
+                    let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), WM_DEMARRER, WPARAM(0), LPARAM(0));
+                } }
+                else if bas { SEULE.store(false, Relaxed); }
+            }
+        }
+        CallNextHookEx(None, n, w, l)
+    }
+}
+unsafe fn execute(a: Action) {
+    if a == Action::Clic(Zone::Ajouter) { ouvre_recherche(Zone::Ajouter); return; }
+    if a == Action::Clic(Zone::Demarrer) && avec(|u| u.cfg.menu_demarrer).unwrap_or(false) { ouvre_recherche(Zone::Demarrer); return; }
+    if let Action::Energie(i) = a {
+        if !avec(|u| u.arme(i)).unwrap_or(false) { return; }
+        avec(|u| u.ferme_menu());
+        match i {
+            0 => lance("ms-settings:".into(), String::new()),
+            1 => { let _ = windows::Win32::System::Shutdown::LockWorkStation(); }
+            2 => { std::thread::spawn(|| { let _ = windows::Win32::System::Power::SetSuspendState(false, false, false); }); }
+            i => lance("shutdown.exe".into(), format!("/{} /t 0", if i == 3 { "r" } else { "s" })),
+        }
+        return;
+    }
+    if let Action::Choisit(i) = a { avec(|u| u.choisit(i)); return; }
+    let garde = matches!(a, Action::Rien | Action::Quitte(_) | Action::Menage | Action::Coche(_) | Action::Balaie | Action::Pause | Action::Suivant | Action::Precedent | Action::Position | Action::Volume | Action::Luminosite | Action::Tuile(0..=2) | Action::Muet | Action::Mois(_) | Action::Ferme(_) | Action::Clic(Zone::Cachees | Zone::Groupe(_)));
+    if !garde { avec(|u| { u.ferme_menu(); u.tait = u.zone_souris(); }); }
+    match a {
+        Action::Lance(e) => applis::demarre(&e),
+        Action::Fenetre(h) => applis::active(applis::hw(h)),
+        Action::Ferme(h) => ferme_fenetre(h),
+        Action::Ouvre(u) => lance(u, String::new()),
+        Action::Gestionnaire | Action::Clic(Zone::Perf) => if let Some(g) = avec(|u| u.cfg.gestionnaire_des_taches.clone()) { lance(g, String::new()); },
+        Action::Quitte(c) => quitte_appli(&c),
+        Action::Menage => { avec(|u| u.menage_ouvre()); }
+        Action::Coche(i) => { avec(|u| u.menage_coche(i)); }
+        Action::Balaie => { avec(|u| u.menage_ferme()); }
+        Action::Pause => { avec(|u| u.ordres.send(media::Ordre::Pause)); }
+        Action::Suivant => { avec(|u| u.ordres.send(media::Ordre::Suivant)); }
+        Action::Precedent => { avec(|u| u.ordres.send(media::Ordre::Precedent)); }
+        Action::Muet => { avec(|u| { u.audio.muet(); u.maj_son(); u.rafraichit(); }); }
+        Action::Terminal => { if let Some(d) = avec(|u| u.cfg.dossier_claude.clone()) { let (e, a) = rapides::commande_claude(&d); lance(e, a); } }
+        Action::Tuile(i) => match rapides::TUILES[i].2 {
+            "wifi" | "bluetooth" | "sombre" => { avec(|u| { rapides::bascule(&u.rap, &u.rapo, i); u.rafraichit(); }); }
+            "projeter" => touches(&[VK_LWIN, VK_P]),
+            "diffuser" => touches(&[VK_LWIN, VK_K]),
+            u => lance(u.into(), String::new()),
+        },
+        Action::Mois(d) => { avec(|u| u.change_mois(d)); }
+        Action::Clic(z) => match z {
+            Zone::Demarrer => touches(&[VK_LWIN]),
+            Zone::Recherche => touches(&[VK_LWIN, VK_S]),
+            Zone::Reseau => lance("ms-settings:network-wifi".into(), String::new()),
+            Zone::Batterie => lance("ms-settings:powersleep".into(), String::new()),
+            Zone::Son => touches(&[VK_LCONTROL, VK_LWIN, VK_V]),
+            Zone::Heure => touches(&[VK_LWIN, VK_N]),
+            Zone::Ia => {
+                let u = avec(|u| u.ia.lock().unwrap().iter().find(|x| !x.ouvrir.is_empty()).map(|x| x.ouvrir.clone())).flatten();
+                if let Some(x) = u { lance(x, String::new()); }
+            }
+            Zone::Musique => {
+                let r = avec(|u| {
+                    let id = u.media.lock().unwrap().as_ref().map(|m| m.appli.clone())?;
+                    let n = applis::radical(&id).to_lowercase();
+                    let f = u.ep.iter().chain(&u.ouv).flat_map(|a| &a.fens).find(|f| f.aumid.eq_ignore_ascii_case(&id) || applis::radical(&f.exe).to_lowercase() == n).map(|f| f.h);
+                    Some((id, f))
+                }).flatten();
+                match r { Some((_, Some(h))) => applis::active(applis::hw(h)), Some((id, None)) if !id.is_empty() && !id.contains(".exe") => lance(format!("shell:AppsFolder\\{id}"), String::new()), _ => {} }
+            }
+            Zone::Epinglee(c) | Zone::Ouverte(c) => {
+                if GetKeyState(VK_SHIFT.0 as i32) < 0 { nouvelle(&c); return; }
+                let Some(a) = avec(|u| u.appli(&c).cloned()).flatten() else { return };
+                // réduite, une fenêtre peut rester « au premier plan » pour Windows : elle ne compte pas
+                let fg = GetForegroundWindow();
+                let fg = if IsIconic(fg).as_bool() { 0 } else { fg.0 as isize };
+                if a.fens.is_empty() { nouvelle(&c); }
+                else if a.fens.len() == 1 && a.fens[0].h == fg { let _ = ShowWindowAsync(applis::hw(fg), SW_MINIMIZE); }
+                else if let Some(i) = a.fens.iter().position(|f| f.h == fg) { applis::active(applis::hw(a.fens[(i + 1) % a.fens.len()].h)); }
+                else {
+                    // la dernière utilisée est la plus haute dans la pile
+                    let l = applis::toutes();
+                    if let Some(h) = l.iter().find(|h| a.fens.iter().any(|f| f.h == h.0 as isize)) { applis::active(*h); }
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+const DEMARRAGE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+unsafe fn au_demarrage() -> bool { RegGetValueW(HKEY_CURRENT_USER, DEMARRAGE, w!("Ilots"), RRF_RT_REG_SZ, None, None, None).is_ok() }
+unsafe fn bascule_demarrage() {
+    if au_demarrage() { let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, DEMARRAGE, w!("Ilots")); return; }
+    if let Ok(e) = std::env::current_exe() { ecrit_demarrage(&e); }
+}
+unsafe fn ecrit_demarrage(e: &std::path::Path) {
+    let v: Vec<u16> = format!("\"{}\"", e.display()).encode_utf16().chain([0]).collect();
+    let _ = RegSetKeyValueW(HKEY_CURRENT_USER, DEMARRAGE, w!("Ilots"), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2);
+}
+unsafe fn menu_contexte(h: HWND, z: Option<Zone>) {
+    avec(|u| u.ferme_menu());
+    let Ok(m) = CreatePopupMenu() else { return };
+    let aj = |id: usize, t: &str, f: MENU_ITEM_FLAGS| unsafe { let _ = AppendMenuW(m, MF_STRING | f, id, &hs(t)); };
+    let sep = || unsafe { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); };
+    let cle = match &z { Some(Zone::Epinglee(c) | Zone::Ouverte(c)) => Some(c.clone()), _ => None };
+    let app = cle.as_ref().and_then(|c| avec(|u| u.appli(c).cloned()).flatten());
+    let groupes = avec(|u| u.groupes()).unwrap_or_default();
+    let grp = match &z { Some(Zone::Groupe(g)) => Some(g.clone()), _ => None };
+    const NOMS: [&str; 7] = ["Jeux", "Travail", "École", "Création", "Réseaux", "Musique", "Outils"];
+    if let Some(g) = &grp {
+        aj(0, g, MF_GRAYED);
+        sep();
+        if let Ok(s) = CreatePopupMenu() {
+            for (i, n) in NOMS.iter().enumerate() { let _ = AppendMenuW(s, MF_STRING | if n == g { MF_CHECKED } else { MF_ENABLED }, 40 + i, &hs(n)); }
+            let _ = AppendMenuW(m, MF_POPUP, s.0 as usize, w!("Renommer"));
+        }
+        aj(50, "Dissocier le groupe", MF_ENABLED);
+    } else if let Some(a) = &app {
+        aj(1, &a.nom, MF_ENABLED);
+        sep();
+        if a.epingle.is_some() { aj(2, "Détacher de la barre", MF_ENABLED);
+            let dans = a.epingle.as_ref().map(|e| e.groupe.clone()).unwrap_or_default();
+            if let Ok(s) = CreatePopupMenu() {
+                for (i, g) in groupes.iter().enumerate().take(9) { let _ = AppendMenuW(s, MF_STRING | if *g == dans { MF_CHECKED } else { MF_ENABLED }, 30 + i, &hs(g)); }
+                if !groupes.is_empty() { let _ = AppendMenuW(s, MF_SEPARATOR, 0, None); }
+                let _ = AppendMenuW(s, MF_STRING, 29, w!("Nouveau groupe"));
+                let _ = AppendMenuW(m, MF_POPUP, s.0 as usize, w!("Mettre dans un groupe"));
+            }
+            if !dans.is_empty() { aj(28, "Sortir du groupe", MF_ENABLED); }
+        } else { aj(2, "Épingler à la barre", MF_ENABLED); }
+        if !a.fens.is_empty() { sep(); aj(5, if a.fens.len() > 1 { "Fermer toutes les fenêtres" } else { "Fermer la fenêtre" }, MF_ENABLED); }
+    } else {
+        aj(10, "Gestionnaire des tâches", MF_ENABLED);
+        aj(11, "Ouvrir les réglages", MF_ENABLED);
+        aj(12, "Relire les réglages", MF_ENABLED);
+        sep();
+        aj(18, "Îlots groupés au centre", if avec(|u| u.cfg.centree).unwrap_or(true) { MF_CHECKED } else { MF_ENABLED });
+        sep();
+        aj(19, "Lancer Claude Code", MF_ENABLED);
+        aj(13, "Dossier des IA", MF_ENABLED);
+        aj(14, "Brancher Claude Code", MF_ENABLED);
+        sep();
+        aj(15, "Lancer au démarrage de Windows", if au_demarrage() { MF_CHECKED } else { MF_ENABLED });
+        aj(17, "Désinstaller", MF_ENABLED);
+        aj(16, "Quitter et rendre la barre Windows", MF_ENABLED);
+    }
+    let mut p = POINT::default();
+    let _ = GetCursorPos(&mut p);
+    let _ = SetForegroundWindow(h);
+    let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN, p.x, p.y - 12, None, h, None).0;
+    let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
+    let _ = DestroyMenu(m);
+    let c = cle.unwrap_or_default();
+    let maj = || { avec(|u| { u.maj_fenetres(); u.dessine_barres(); }); };
+    match r {
+        1 => nouvelle(&c),
+        2 => { avec(|u| u.epingle(&c)); maj(); }
+        28 => { avec(|u| u.groupe_appli(&c, Some(""))); }
+        29 => { avec(|u| u.groupe_appli(&c, None)); }
+        30..=38 => { if let Some(g) = groupes.get(r as usize - 30) { avec(|u| u.groupe_appli(&c, Some(g))); } }
+        40..=46 => { if let Some(g) = &grp { avec(|u| u.renomme_groupe(g, NOMS[r as usize - 40])); } }
+        50 => { if let Some(g) = &grp { avec(|u| u.renomme_groupe(g, "")); } }
+        5 => if let Some(a) = app { for f in a.fens { ferme_fenetre(f.h); } },
+        10 => execute(Action::Gestionnaire),
+        11 => lance("notepad.exe".into(), format!("\"{}\"", config::dossier().join("config.json").display())),
+        12 => relit(),
+        13 => lance(config::dossier().join("ia").display().to_string(), String::new()),
+        14 => { let r = ia::branche_claude(); let (t, i) = match r { Ok(t) => (t, MB_ICONINFORMATION), Err(t) => (t, MB_ICONWARNING) }; MessageBoxW(None, &hs(&t), w!("Îlots"), i | MB_SETFOREGROUND); }
+        15 => bascule_demarrage(),
+        16 => quitte(),
+        17 => desinstalle(),
+        18 => { avec(|u| { u.cfg.centree = !u.cfg.centree; if u.cfg_ok { config::ecrit(&u.cfg); } u.redessine_tout(); }); }
+        19 => execute(Action::Terminal),
+        _ => {}
+    }
+}
+unsafe fn relit() {
+    let (c, ok) = config::lit();
+    if !ok { MessageBoxW(None, w!("Le fichier config.json contient une erreur. Les réglages actuels sont conservés."), w!("Îlots"), MB_ICONWARNING | MB_SETFOREGROUND); return; }
+    let zone_avant = avec(|u| {
+        let z = u.cfg.applis_cachees;
+        if u.cfg.police != c.police { if let Ok(mut g) = gfx::Gfx::new(&c.police) { g.generation = u.g.generation + 1; u.g = g; } }
+        u.cfg = c.clone(); u.cfg_ok = true;
+        for b in &mut u.barres { b.s = None; b.visible = false; }
+        u.maj_fenetres();
+        z
+    }).unwrap_or(false);
+    if c.applis_cachees && !zone_avant { DEPART.set(Some(Instant::now())); zone::cree(centre()); } else if !c.applis_cachees && zone_avant { zone::detruit(); }
+    refait_ecrans();
+}
