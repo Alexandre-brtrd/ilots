@@ -71,3 +71,6 @@ pub fn classe(h: HWND) -> String { let mut b = [0u16; 128]; let n = unsafe { Get
 pub fn sans_accent(s: &str) -> String {
     s.to_lowercase().chars().map(|c| match c { 'à' | 'â' | 'ä' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'î' | 'ï' => 'i', 'ô' | 'ö' => 'o', 'ù' | 'û' | 'ü' => 'u', 'ç' => 'c', c => c }).collect()
 }
+
+/// Empreinte d'une image, pour la reconnaître dans le cache.
+pub fn graine_px(px: &[u8]) -> u64 { px.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }

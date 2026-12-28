@@ -112,6 +112,8 @@ pub struct Gfx {
     f: ID2D1Factory, trait_rond: Option<ID2D1StrokeStyle>, dw: IDWriteFactory, rt: ID2D1DCRenderTarget, br: ID2D1SolidColorBrush,
     formats: HashMap<(u32, i32, u8, bool), IDWriteTextFormat>,
     bmps: HashMap<u64, ID2D1Bitmap>, police: String, pub generation: u32,
+    /// Opacité appliquée à tout ce qu'on dessine
+    pub fondu: f32,
     ech: f32, verres: Vec<(R, f32, f32)>, plaques: HashMap<(i32, i32, i32, i32), Vec<u8>>,
 }
 impl Gfx {
@@ -120,7 +122,7 @@ impl Gfx {
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let (rt, br) = Self::cible(&f)?;
         let trait_rond = f.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 }, None).ok();
-        Ok(Gfx { f, trait_rond, dw, rt, br, formats: HashMap::new(), bmps: HashMap::new(), police: police.into(), generation: 0, ech: 1.0, verres: vec![], plaques: HashMap::new() })
+        Ok(Gfx { f, trait_rond, dw, rt, br, formats: HashMap::new(), bmps: HashMap::new(), police: police.into(), generation: 0, fondu: 1.0, ech: 1.0, verres: vec![], plaques: HashMap::new() })
     }
     unsafe fn cible(f: &ID2D1Factory) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
         let mut p = D2D1_RENDER_TARGET_PROPERTIES {
@@ -160,7 +162,9 @@ impl Gfx {
         let _ = GdiFlush();
         self.pose_verres(s);
     }
-    unsafe fn c(&self, c: D2D1_COLOR_F) -> &ID2D1SolidColorBrush { self.br.SetColor(&c); &self.br }
+    unsafe fn c(&self, c: D2D1_COLOR_F) -> &ID2D1SolidColorBrush { self.br.SetColor(&D2D1_COLOR_F { a: c.a * self.fondu, ..c }); &self.br }
+    pub unsafe fn rogne(&self, r: R) { self.rt.PushAxisAlignedClip(&r.d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
+    pub unsafe fn derogne(&self) { self.rt.PopAxisAlignedClip(); }
 
     pub unsafe fn rr(&self, r: R, ray: f32, c: D2D1_COLOR_F) {
         self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d(), radiusX: ray, radiusY: ray }, self.c(c));
@@ -276,7 +280,7 @@ impl Gfx {
             if let Ok(b) = self.rt.CreateBitmap(D2D_SIZE_U { width: img.w, height: img.h }, Some(img.px.as_ptr() as _), img.w * 4, &p) { self.bmps.insert(cle, b); }
         }
         if let Some(b) = self.bmps.get(&cle) {
-            self.rt.DrawBitmap(b, Some(&r.d()), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            self.rt.DrawBitmap(b, Some(&r.d()), alpha * self.fondu, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         }
     }
 }

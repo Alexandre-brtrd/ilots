@@ -16,6 +16,10 @@ pub struct Mesures {
     pub cpu: f32, pub ram: f32, pub ram_util: f64, pub ram_tot: f64,
     pub gpu: Option<f32>, pub vram: Option<f64>, pub gpu_w: Option<f32>, pub gpu_deg: Option<f32>, pub cpu_w: Option<f32>,
     pub disque: Option<f64>, pub recu: f64, pub envoye: f64, pub reseau: Reseau,
+    /// Force du Wi-Fi, de 0 à 3 arcs ; None si inconnue.
+    pub signal: Option<u8>,
+    /// Part de la carte graphique prise par le fond animé.
+    pub gpu_fond: f32,
     pub h_cpu: VecDeque<f32>, pub h_ram: VecDeque<f32>, pub h_gpu: VecDeque<f32>,
     /// nom, % processeur, octets de mémoire
     pub top: Vec<(String, f32, u64)>,
@@ -135,6 +139,14 @@ unsafe fn reseau() -> (Reseau, Option<(u32, u64, u64)>) {
     if GetIfEntry2(&mut r).0 != 0 { return (Reseau::Aucun, None); }
     (if r.Type == 71 { Reseau::Wifi } else { Reseau::Cable }, Some((i, r.InOctets, r.OutOctets)))
 }
+/// Force du Wi-Fi telle que Windows l'affiche (0 à 5 barres), sans demander la localisation.
+fn signal() -> Option<u8> {
+    use windows::Networking::Connectivity::*;
+    let lit = |p: ConnectionProfile| p.IsWlanConnectionProfile().ok().filter(|w| *w).and_then(|_| p.GetSignalBars().ok()?.Value().ok());
+    // derrière un VPN, la connexion principale n'est pas le Wi-Fi lui-même
+    let b = NetworkInformation::GetInternetConnectionProfile().ok().and_then(lit).or_else(|| NetworkInformation::GetConnectionProfiles().ok()?.into_iter().filter(|p| p.GetNetworkConnectivityLevel().map(|n| n != NetworkConnectivityLevel::None).unwrap_or(false)).find_map(lit))?;
+    Some(match b { 0 => 0, 1 => 1, 2 | 3 => 2, _ => 3 })
+}
 fn pousse(h: &mut VecDeque<f32>, v: f32) { if h.len() >= 60 { h.pop_front(); } h.push_back(v); }
 
 unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
@@ -147,6 +159,7 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
     let mut net: Option<(u32, u64, u64, Instant)> = None;
     let mut procs: HashMap<u32, u64> = HashMap::new();
     let mut t_procs = Instant::now();
+    let mut sig: (Option<Instant>, Option<u8>) = (None, None);
     loop {
         if r.pause.load(Relaxed) { av = None; net = None; std::thread::sleep(Duration::from_millis(500)); continue; }
         let mut m = p.lock().unwrap().clone();
@@ -164,7 +177,9 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
             PdhCollectQueryData(q.q);
             // comme le gestionnaire des tâches : le moteur le plus chargé, tous processus additionnés
             let mut mot: HashMap<String, f64> = HashMap::new();
-            for (n, v) in q.liste("gpu") { if let Some(x) = n.find("luid_") { *mot.entry(n[x..].to_string()).or_default() += v; } }
+            let pid = format!("pid_{}_", crate::fond::PID.load(Relaxed));
+            m.gpu_fond = 0.0;
+            for (n, v) in q.liste("gpu") { if n.starts_with(&pid) { m.gpu_fond = m.gpu_fond.max(v as f32); } if let Some(x) = n.find("luid_") { *mot.entry(n[x..].to_string()).or_default() += v; } }
             m.gpu = if mot.is_empty() { None } else { Some(mot.values().cloned().fold(0.0, f64::max).min(100.0) as f32) };
             m.vram = q.liste("vram").into_iter().map(|x| x.1).fold(None, |a: Option<f64>, b| Some(a.unwrap_or(0.0).max(b)));
             m.disque = q.liste("disque").first().map(|x| (100.0 - x.1).clamp(0.0, 100.0));
@@ -173,7 +188,15 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
         }
         if let Some(a) = &adl { if let Some((w, d)) = Adl::lit(a.h, a.f, a.carte) { m.gpu_w = w.map(|x| x as f32); m.gpu_deg = d.map(|x| x as f32); } }
         let (rs, oct) = reseau();
+        let change = m.reseau != rs;
         m.reseau = rs;
+        if rs != Reseau::Wifi { m.signal = None; sig = (None, None); }
+        else if change || sig.0.map(|t| t.elapsed().as_secs() >= 2).unwrap_or(true) {
+            // deux relevés identiques avant de bouger : l'icône ne clignote pas à la limite entre deux niveaux
+            let s = signal();
+            if m.signal.is_none() || s == sig.1 { m.signal = s; }
+            sig = (Some(Instant::now()), s);
+        }
         let mt = Instant::now();
         (m.recu, m.envoye) = match (oct, net) {
             (Some((i, a, b)), Some((i0, a0, b0, t0))) if i == i0 => {

@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 #![allow(unsafe_op_in_unsafe_fn, clippy::missing_safety_doc)]
 //! Îlots : une barre des tâches en verre sombre pour Windows.
-mod applis; mod audio; mod cherche; mod config; mod demo; mod gfx; mod ia; mod media; mod menage; mod perf; mod rapides; mod recents; mod ui; mod util; mod windows_bar; mod zone;
+mod applis; mod audio; mod bascule; mod catalogue; mod cherche; mod config; mod demo; mod fond; mod galerie; mod gfx; mod ile; mod ia; mod media; mod menage; mod meteo; mod metronome; mod notifs; mod perf; mod presse; mod rapides; mod recents; mod sansfil; mod ui; mod util; mod windows_bar; mod zone;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use ui::*;
@@ -49,6 +49,9 @@ fn main() {
         match a(0) {
             "--gardien" => { windows_bar::gardien(a(1).parse().unwrap_or(0)); return; }
             "--restaurer" => { windows_bar::rend(); return; }
+            "--fond" => { menus_sombres(); fond::processus(&args[1..]); return; }
+            "--ascii-essai" => { fond::essai_ascii(a(1), a(2), a(3).parse().unwrap_or(1920), a(4).parse().unwrap_or(1080), &args[5.min(args.len())..].iter().filter_map(|t| t.parse().ok()).collect::<Vec<f64>>()); return; }
+            "--fond-essai" => { fond::essai(a(1), &args[2.min(args.len())..]); return; }
             "--quitter" => {
                 if let Ok(h) = FindWindowW(w!("IlotsCentre"), None) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
                 return;
@@ -93,17 +96,31 @@ fn main() {
         CENTRE.set(c.0 as isize);
         let menu = fenetre(w!("IlotsMenu"), w!(""), WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
         let vign = fenetre(w!("IlotsVignettes"), w!(""), WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let al = fenetre(w!("IlotsAlt"), w!(""), WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let cadre = fenetre(w!("IlotsVignettes"), w!(""), WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let avig = fenetre(w!("IlotsVignettes"), w!(""), WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        let alt = bascule::Alt::new(al, cadre, avig);
+        let ile = ile::Ile::new(fenetre(w!("IlotsIle"), w!(""), WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_ACCEPTFILES));
         let h = CENTRE.get();
         let reveil = move || { let _ = PostMessageW(Some(applis::hw(h)), WM_REVEIL, WPARAM(0), LPARAM(0)); };
         let ic = applis::Icones::new(reveil);
-        if demo { demo::joue(cfg, g, menu, vign, ic, a(1), cree_barre); return; }
+        if demo { demo::joue(cfg, g, menu, vign, alt, ile, ic, a(1), cree_barre); return; }
 
         let pf = perf::demarre(reveil);
         let ia = ia::demarre(pf.1.clone(), cfg.releve_claude_min, reveil);
         let me = media::demarre(reveil);
         let ra = rapides::demarre(reveil);
+        presse::ACTIF.store(cfg.presse_papiers, std::sync::atomic::Ordering::Relaxed);
+        presse::demarre(reveil);
         if !cfg.raccourci_claude { rapides::raccourci_claude(&cfg.dossier_claude); cfg.raccourci_claude = true; if cfg_ok { config::ecrit(&cfg); } }
-        let ui = Ui::new(cfg, cfg_ok, g, menu, vign, ic, pf, ia, me, ra);
+        let ui = Ui::new(cfg, cfg_ok, g, menu, vign, alt, ile, ic, pf, ia, me, ra);
+        let mut ui = ui;
+        let (m, t) = meteo::demarre(ui.cfg.ville.clone(), reveil);
+        ui.ile.meteo = m; ui.ile.mtx = Some(t);
+        let (s, o) = sansfil::demarre(reveil);
+        ui.sf = s; ui.sfo = Some(o);
+        let (n, t) = notifs::demarre(reveil);
+        ui.ile.notifs = n; ui.ile.ntx = Some(t);
         UI.with(|u| *u.borrow_mut() = Some(ui));
         avec(|u| { u.ajuste_ecrans(cree_barre); u.maj_son(); u.maj_fenetres(); u.maj_tourne(); });
 
@@ -160,7 +177,7 @@ unsafe fn classes() {
     let hi: HINSTANCE = GetModuleHandleW(None).unwrap().into();
     let cur = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
     let noir = windows::Win32::Graphics::Gdi::HBRUSH(windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0);
-    for (n, p) in [(windows_bar::CLASSE_BARRE, p_barre as unsafe extern "system" fn(_, _, _, _) -> _), (w!("IlotsMenu"), p_menu), (w!("IlotsVignettes"), p_vign), (w!("IlotsCentre"), p_centre)] {
+    for (n, p) in [(windows_bar::CLASSE_BARRE, p_barre as unsafe extern "system" fn(_, _, _, _) -> _), (w!("IlotsMenu"), p_menu), (w!("IlotsVignettes"), p_vign), (w!("IlotsAlt"), p_alt), (w!("IlotsIle"), p_ile), (w!("IlotsCentre"), p_centre)] {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(p), hInstance: hi, lpszClassName: n, hCursor: cur, hbrBackground: noir, ..Default::default() });
     }
 }
@@ -198,7 +215,7 @@ unsafe fn surveille_explorer() {
 }
 unsafe extern "system" fn evenement(_: HWINEVENTHOOK, e: u32, h: HWND, o: i32, _: i32, _: u32, _: u32) {
     if FIN.get() { return; }
-    if e == EVENT_SYSTEM_FOREGROUND { avec(|u| { u.verifie_jeu(); if !u.en_jeu { u.maj_fenetres(); u.dessine_barres(); } }); }
+    if e == EVENT_SYSTEM_FOREGROUND { avec(|u| { u.note_active(h); u.verifie_jeu(); if !u.en_jeu { u.maj_fenetres(); u.dessine_barres(); } }); }
     // Windows essaie de remontrer sa barre (menu Démarrer, notification...) : on la recache
     else if o == 0 && matches!(classe(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") { windows_bar::recache(); }
 }
@@ -211,6 +228,8 @@ unsafe fn refait_ecrans() {
 unsafe fn quitte() {
     // rien ne doit recacher la barre de Windows une fois rendue
     if FIN.replace(true) { return; }
+    touche_windows::ILE.store(false, std::sync::atomic::Ordering::Relaxed);
+    touche_windows::ALT_TAB.store(false, std::sync::atomic::Ordering::Relaxed);
     touche_windows::WIN_E.store(false, std::sync::atomic::Ordering::Relaxed);
     touche_windows::ACTIF.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = KillTimer(Some(centre()), T_LENT);
@@ -218,6 +237,7 @@ unsafe fn quitte() {
     for h in l { let _ = ShowWindow(applis::hw(h), SW_HIDE); libere(applis::hw(h)); }
     zone::detruit();
     windows_bar::rend();
+    if let Ok(h) = FindWindowW(fond::CLASSE, None) { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); }
     config::journal("arrêt normal");
     PostQuitMessage(0);
 }
@@ -225,11 +245,15 @@ unsafe fn quitte() {
 unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if FIN.get() { return DefWindowProcW(h, m, w, l); }
     match m {
+        // allumé ou éteint depuis la galerie
+        fond::WM_FOND => { avec(|u| { u.cfg.fond = w.0 == 1; if u.cfg_ok { config::ecrit(&u.cfg); } u.rafraichit(); }); }
         WM_TIMER if w.0 == T_LENT => {
             let n = TIC.get().wrapping_add(1);
             TIC.set(n);
             let jeu = avec(|u| {
                 u.verifie_jeu();
+                u.ile_seconde(n);
+                if !u.lien.veille(u.cfg.fond) { u.cfg.fond = false; if u.cfg_ok { config::ecrit(&u.cfg); } }
                 if u.en_jeu { return true; }
                 u.maj_son(); u.maj_fenetres();
                 if n % 3 == 0 { u.maj_tourne(); }
@@ -239,6 +263,10 @@ unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             }).unwrap_or(true);
             // en jeu, la touche Windows reste celle de Windows
             touche_windows::WIN_S.store(!jeu && avec(|u| { u.allege(); u.cfg.recherche }).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            touche_windows::ALT_TAB.store(!jeu && avec(|u| u.cfg.alt_tab).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            touche_windows::ILE.store(!jeu && avec(|u| u.ile.visible).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            notifs::ACTIF.store(avec(|u| u.ile.visible).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+            presse::ACTIF.store(avec(|u| u.cfg.presse_papiers).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             touche_windows::ACTIF.store(!jeu && avec(|u| u.cfg.menu_demarrer).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             touche_windows::WIN_E.store(!jeu && avec(|u| !u.cfg.explorateur.is_empty()).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             if !jeu { zone::devant(); windows_bar::recache(); }
@@ -259,6 +287,9 @@ unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             }
             avec(|u| { u.maj_fenetres(); u.maj_tourne(); u.rafraichit(); u.suit_fenetres(); });
         }
+        ile::WM_ILE => { avec(|u| u.ile_touche(w.0)); }
+        bascule::WM_ALT => { avec(|u| u.alt_touche(w.0)); }
+        bascule::WM_ALT_FIN => alt_valide(),
         touche_windows::WM_EXPLORER => if let Some(e) = avec(|u| u.cfg.explorateur.clone()) { lance(e, String::new()); },
         touche_windows::WM_RECHERCHE => ouvre_recherche(Zone::Recherche),
         touche_windows::WM_DEMARRER => ouvre_recherche(Zone::Demarrer),
@@ -382,6 +413,76 @@ unsafe extern "system" fn p_menu(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
     }
     LRESULT(0)
 }
+/// Met devant la fenêtre choisie avec Alt+Tab.
+unsafe fn alt_valide() {
+    let Some(h) = avec(|u| u.alt_fin()).flatten() else { return };
+    premier_plan(h);
+    avec(|u| u.note_active(h));
+}
+/// Windows réserve le premier plan à l'appli active : on s'y rattache le temps de le donner.
+unsafe fn premier_plan(h: HWND) {
+    if IsIconic(h).as_bool() { let _ = ShowWindowAsync(h, SW_RESTORE); }
+    if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h { return; }
+    let (moi, lui) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+    if lui != 0 && lui != moi && AttachThreadInput(moi, lui, true).as_bool() {
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        let _ = AttachThreadInput(moi, lui, false);
+    }
+    if GetForegroundWindow() != h { SwitchToThisWindow(h, true); }
+}
+unsafe fn suite_ile(h: HWND, s: ile::Suite) {
+    use ile::Suite::*;
+    match s {
+        Rien | Galerie => {}
+        Capture => touches(&[VK_LWIN, VK_LSHIFT, VK_S]),
+        Verrou => { let _ = windows::Win32::System::Shutdown::LockWorkStation(); }
+        Claude => execute(Action::Terminal),
+        Lance(c) => lance(c, String::new()),
+        Clavier => prend_clavier(h),
+        Rend(f) => { let f = applis::hw(f); if IsWindow(Some(f)).as_bool() { let _ = SetForegroundWindow(f); } }
+    }
+}
+unsafe extern "system" fn p_ile(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        ile::WM_ILE_TIC => { avec(|u| u.ile_tic()); }
+        WM_TIMER => { avec(|u| u.ile_vie()); }
+        WM_MOUSEMOVE => { avec(|u| u.ile_souris()); }
+        // vidéo ou image déposée sur l'île : elle devient le fond
+        WM_DROPFILES => {
+            let d = HDROP(w.0 as *mut _);
+            let v: Vec<String> = (0..DragQueryFileW(d, u32::MAX, None)).map(|i| { let mut b = [0u16; 2048]; DragQueryFileW(d, i, Some(&mut b)); wz(&b) }).filter(|f| fond::reconnu(f) || std::path::Path::new(f).is_dir()).collect();
+            DragFinish(d);
+            if !v.is_empty() { avec(|u| u.lien.lance(fond::ACTIVE, &v)); }
+        }
+        WM_LBUTTONDOWN => { avec(|u| u.ile_appui()); }
+        WM_LBUTTONUP => { if let Some(s) = avec(|u| u.ile_lache()) { suite_ile(h, s); } }
+        WM_CAPTURECHANGED => { avec(|u| u.ile_capture_perdue()); }
+        WM_RBUTTONUP => menu_contexte(h, None),
+        WM_MOUSEWHEEL => { avec(|u| u.ile_roule((w.0 >> 16) as i16 as i32, false)); }
+        WM_MOUSEHWHEEL => { avec(|u| u.ile_roule((w.0 >> 16) as i16 as i32, true)); }
+        WM_CHAR => { if let Some(c) = char::from_u32(w.0 as u32) { avec(|u| u.ile_tape(c)); } }
+        WM_KEYDOWN => { if let Some(s) = avec(|u| u.ile_clavier(VIRTUAL_KEY(w.0 as u16))) { suite_ile(h, s); } }
+        WM_ACTIVATE if w.0 & 0xFFFF == 0 && std::env::var_os("ILOTS_ESSAI").is_none() => { avec(|u| u.ile_inactive()); }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => {}
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
+unsafe extern "system" fn p_alt(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        bascule::WM_ALT_TIC => { avec(|u| u.alt_tic()); }
+        WM_TIMER if w.0 == bascule::T_ATTENTE => { avec(|u| u.alt_montre()); }
+        WM_TIMER if w.0 == bascule::T_GARDE => { if avec(|u| u.alt_perdu()).unwrap_or(false) { alt_valide(); } }
+        WM_MOUSEMOVE => { avec(|u| u.alt_souris(false)); }
+        WM_LBUTTONUP => { if avec(|u| u.alt_souris(true)).unwrap_or(false) { alt_valide(); } }
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => {}
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
 /// Les aperçus laissent passer la souris vers le menu.
 unsafe extern "system" fn p_vign(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if m == WM_NCHITTEST { return LRESULT(HTTRANSPARENT as isize); }
@@ -437,6 +538,9 @@ unsafe fn nouvelle(c: &str) {
 /// Menus où l'on tape : ils doivent recevoir le clavier, donc passer au premier plan.
 unsafe fn ouvre_recherche(z: Zone) {
     let Some(Some(h)) = avec(|u| { u.bascule_recherche(z); u.menu.zone.is_some().then_some(u.menu.hwnd) }) else { return };
+    prend_clavier(h);
+}
+unsafe fn prend_clavier(h: HWND) {
     if !SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h {
         // Windows réserve le premier plan à l'appli active : on s'y rattache le temps de le prendre
         let (moi, lui) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
@@ -459,6 +563,12 @@ mod touche_windows {
     /// Win+S ouvre notre recherche. Win+Maj+S, la capture d'écran, reste à Windows.
     pub static WIN_S: AtomicBool = AtomicBool::new(false);
     static S_PRIS: AtomicBool = AtomicBool::new(false);
+    /// Notre Alt+Tab. Ctrl+Alt+Tab reste à Windows.
+    pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
+    /// L'île est affichée : elle montre elle-même le volume, à la place de la bulle de Windows.
+    pub static ILE: AtomicBool = AtomicBool::new(false);
+    static ALT_OUVERT: AtomicBool = AtomicBool::new(false);
+    static AVALEE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     pub const WM_RECHERCHE: u32 = WM_APP + 16;
     pub const WM_DEMARRER: u32 = WM_APP + 12;
     pub fn demarre(h: isize) {
@@ -471,7 +581,39 @@ mod touche_windows {
             while GetMessageW(&mut m, None, 0, 0).0 > 0 { DispatchMessageW(&m); }
         });
     }
+    /// Vrai si la touche est pour nous : elle ne va pas plus loin.
+    unsafe fn alt_tab(k: &KBDLLHOOKSTRUCT, bas: bool) -> bool {
+        let v = VIRTUAL_KEY(k.vkCode as u16);
+        if ILE.load(Relaxed) {
+            let n = match v { VK_VOLUME_MUTE => 1, VK_VOLUME_DOWN => 2, VK_VOLUME_UP => 3, _ => 0 };
+            if n > 0 { if bas { let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), ile::WM_ILE, WPARAM(n), LPARAM(0)); } return true; }
+            // au relâchement, l'état du verrouillage est à jour
+            if v == VK_CAPITAL && !bas { let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), ile::WM_ILE, WPARAM(4), LPARAM(0)); }
+        }
+        let envoie = |m: u32, w: usize| { let _ = PostMessageW(Some(applis::hw(CIBLE.load(Relaxed))), m, WPARAM(w), LPARAM(0)); };
+        if !bas {
+            if matches!(v, VK_LMENU | VK_RMENU | VK_MENU) { if ALT_OUVERT.swap(false, Relaxed) { envoie(bascule::WM_ALT_FIN, 0); } return false; }
+            // le relâchement d'une touche qu'on a prise ne doit pas arriver seul à l'appli
+            return AVALEE.compare_exchange(k.vkCode, 0, Relaxed, Relaxed).is_ok();
+        }
+        let ouvert = ALT_OUVERT.load(Relaxed);
+        let ordre = if v == VK_TAB && k.flags.0 & LLKHF_ALTDOWN.0 != 0 && ALT_TAB.load(Relaxed) && GetAsyncKeyState(VK_CONTROL.0 as i32) >= 0 && !WIN.load(Relaxed) {
+            usize::from(GetAsyncKeyState(VK_SHIFT.0 as i32) < 0)
+        } else if ouvert {
+            match v { VK_ESCAPE => 2, VK_LEFT => 3, VK_RIGHT => 4, VK_UP => 5, VK_DOWN => 6, _ => return false }
+        } else { return false };
+        AVALEE.store(k.vkCode, Relaxed);
+        if !ouvert {
+            ALT_OUVERT.store(true, Relaxed);
+            // sans cette touche neutre, l'appli croirait à un Alt seul et ouvrirait sa barre de menus
+            touches(&[VIRTUAL_KEY(0xE8)]);
+        }
+        if ordre == 2 { ALT_OUVERT.store(false, Relaxed); }
+        envoie(bascule::WM_ALT, ordre);
+        true
+    }
     unsafe extern "system" fn clavier(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if n == 0 && alt_tab(&*(l.0 as *const KBDLLHOOKSTRUCT), w.0 as u32 == WM_KEYDOWN || w.0 as u32 == WM_SYSKEYDOWN) { return LRESULT(1); }
         if n == 0 {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.flags.0 & LLKHF_INJECTED.0 == 0 {
@@ -521,7 +663,7 @@ unsafe fn execute(a: Action) {
         return;
     }
     if let Action::Choisit(i) = a { avec(|u| u.choisit(i)); return; }
-    let garde = matches!(a, Action::Rien | Action::Toutes | Action::Quitte(_) | Action::Menage | Action::Coche(_) | Action::Balaie | Action::Pause | Action::Suivant | Action::Precedent | Action::Position | Action::Volume | Action::Luminosite | Action::Tuile(0..=2) | Action::Muet | Action::Mois(_) | Action::Ferme(_) | Action::Clic(Zone::Cachees | Zone::Groupe(_)));
+    let garde = matches!(a, Action::Rien | Action::Volet(_) | Action::Appareil(_) | Action::Decouvre | Action::Associe(_) | Action::Wifi(_) | Action::Valide | Action::Oeil | Action::Toutes | Action::Recopie(_) | Action::Efface(_) | Action::EffaceTout | Action::Quitte(_) | Action::Menage | Action::Coche(_) | Action::Balaie | Action::Pause | Action::Suivant | Action::Precedent | Action::Position | Action::Volume | Action::Luminosite | Action::Tuile(0..=2) | Action::Muet | Action::Mois(_) | Action::Ferme(_) | Action::Clic(Zone::Cachees | Zone::Presse | Zone::Groupe(_)));
     if !garde { avec(|u| { u.ferme_menu(); u.tait = u.zone_souris(); }); }
     match a {
         Action::Lance(e) => applis::demarre(&e),
@@ -529,6 +671,16 @@ unsafe fn execute(a: Action) {
         Action::Ferme(h) => ferme_fenetre(h),
         Action::Ouvre(u) => lance(u, String::new()),
         Action::Gestionnaire | Action::Clic(Zone::Perf) => if let Some(g) = avec(|u| u.cfg.gestionnaire_des_taches.clone()) { lance(g, String::new()); },
+        Action::Volet(n) => { avec(|u| u.volet(n)); }
+        Action::Appareil(id) => { avec(|u| u.bt(sansfil::OrdreBt::Bascule(id))); }
+        Action::Decouvre => { avec(|u| u.bt(sansfil::OrdreBt::Decouvre)); }
+        Action::Associe(id) => { avec(|u| u.bt(sansfil::OrdreBt::Associe(id))); }
+        Action::Wifi(n) => { if let Some((true, h)) = avec(|u| (u.wifi_choisit(&n), u.menu.hwnd)) { prend_clavier(h); } }
+        Action::Oeil => { avec(|u| { u.mdp_vu = !u.mdp_vu; u.rafraichit(); }); }
+        Action::Valide => { avec(|u| u.wifi_valide()); }
+        Action::Recopie(i) => presse::recopie(i),
+        Action::Efface(i) => { presse::oublie(i); avec(|u| u.rafraichit()); }
+        Action::EffaceTout => { presse::vide(); avec(|u| u.rafraichit()); }
         Action::Toutes => { avec(|u| u.bascule_toutes()); }
         Action::Quitte(c) => quitte_appli(&c),
         Action::Menage => { avec(|u| u.menage_ouvre()); }
@@ -634,6 +786,9 @@ unsafe fn menu_contexte(h: HWND, z: Option<Zone>) {
         aj(11, "Ouvrir les réglages", MF_ENABLED);
         aj(12, "Relire les réglages", MF_ENABLED);
         sep();
+        aj(20, "Île en haut de l'écran", if avec(|u| u.cfg.ile).unwrap_or(true) { MF_CHECKED } else { MF_ENABLED });
+        if avec(|u| u.cfg.ile).unwrap_or(false) { aj(21, "Garder l'île par-dessus une fenêtre agrandie", if avec(|u| u.cfg.ile_agrandie).unwrap_or(false) { MF_CHECKED } else { MF_ENABLED }); }
+        aj(22, "Fonds d'écran animés…", MF_ENABLED);
         aj(18, "Îlots groupés au centre", if avec(|u| u.cfg.centree).unwrap_or(true) { MF_CHECKED } else { MF_ENABLED });
         sep();
         aj(19, "Lancer Claude Code", MF_ENABLED);
@@ -671,6 +826,9 @@ unsafe fn menu_contexte(h: HWND, z: Option<Zone>) {
         17 => desinstalle(),
         18 => { avec(|u| { u.cfg.centree = !u.cfg.centree; if u.cfg_ok { config::ecrit(&u.cfg); } u.redessine_tout(); }); }
         19 => execute(Action::Terminal),
+        22 => { avec(|u| u.lien.lance(fond::GALERIE, &[])); }
+        21 => { avec(|u| { u.cfg.ile_agrandie = !u.cfg.ile_agrandie; if u.cfg_ok { config::ecrit(&u.cfg); } u.verifie_jeu(); }); }
+        20 => { avec(|u| { u.cfg.ile = !u.cfg.ile; if u.cfg_ok { config::ecrit(&u.cfg); } u.verifie_jeu(); }); }
         _ => {}
     }
 }

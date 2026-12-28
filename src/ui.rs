@@ -5,7 +5,7 @@ use crate::gfx::*;
 use crate::media::Ordre;
 use crate::perf::Reseau;
 use crate::util::*;
-use crate::{audio, cherche, ia, media, menage, perf, rapides, recents, zone};
+use crate::{audio, cherche, ia, media, menage, perf, presse, rapides, recents, sansfil, zone};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::Ordering::Relaxed;
@@ -36,15 +36,19 @@ const LIGNES: usize = 9;
 const HAUT: f32 = 0.17;
 /// Applis montrées dans le ménage.
 const MENAGE: usize = 12;
+/// Lignes visibles dans l'historique du presse-papiers.
+const COPIES: usize = 7;
 
 /// `watts` : positif en charge, négatif sur batterie. `temps` : secondes avant 100 % ou avant la panne.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Batterie { pub pct: u8, pub secteur: bool, pub charge: bool, pub watts: Option<f32>, pub temps: Option<i64> }
 #[derive(Clone, PartialEq, Debug)]
-pub enum Zone { Demarrer, Recherche, Ajouter, Epinglee(String), Ouverte(String), Groupe(String), Perf, Ia, Musique, Cachees, Reseau, Son, Batterie, Heure }
+pub enum Zone { Demarrer, Recherche, Ajouter, Epinglee(String), Ouverte(String), Groupe(String), Perf, Ia, Musique, Presse, Cachees, Reseau, Son, Batterie, Heure }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Action {
-    Rien, Clic(Zone), Fenetre(isize), Ferme(isize), Ouvre(String), Gestionnaire, Menage, Coche(usize), Balaie, Quitte(String), Toutes,
+    Rien, Clic(Zone), Fenetre(isize), Ferme(isize), Ouvre(String), Gestionnaire, Menage, Coche(usize), Balaie, Quitte(String), Toutes, Recopie(u64), Efface(u64), EffaceTout,
+    /// Menu réseau : 0 accueil, 1 Wi-Fi, 2 Bluetooth
+    Volet(u8), Appareil(String), Decouvre, Associe(String), Wifi(String), Valide, Oeil,
     Pause, Suivant, Precedent, Position, Volume, Luminosite, Muet, Tuile(usize), Terminal, Choisit(usize), Lance(Epingle), Energie(usize), Cachee(isize, u32), Mois(i32),
 }
 /// Icône en cours de déplacement. `cle` : appli, ou « g:nom » pour un groupe entier.
@@ -59,6 +63,8 @@ pub struct Barre {
 pub struct Menu { pub hwnd: HWND, pub vign: HWND, s: Option<Surface>, pub zone: Option<Zone>, barre: usize, ech: f32, x: i32, y: i32, w: f32, h: f32, ouvert: Option<Instant>, zones: Vec<(R, Action)>, vignettes: Vec<isize>, vdef: Vec<(isize, R)>, vus: Vec<isize>, nb: usize, empreinte: u64 }
 
 pub struct Ui {
+    /// Alt+Tab, et fenêtres de la plus récemment utilisée à la plus ancienne
+    pub ile: crate::ile::Ile, pub alt: crate::bascule::Alt, pub mru: Vec<isize>,
     pub cfg: Config, pub cfg_ok: bool, pub g: Gfx, pub barres: Vec<Barre>, pub menu: Menu,
     pub suivi: Suivi, pub ic: Icones, pub ep: Vec<Appli>, pub ouv: Vec<Appli>, pub actif: isize, pub clignote: HashSet<isize>, pub fermees: HashMap<isize, Instant>,
     /// Épingles dont le programme tourne, même sans fenêtre.
@@ -70,17 +76,19 @@ pub struct Ui {
     pub catalogue: Arc<std::sync::Mutex<Vec<Epingle>>>, pub filtre: String, pub index: cherche::Partage, pub trouvailles: Vec<cherche::Trouvaille>, oubli: Option<Instant>, pub recents: Arc<std::sync::Mutex<recents::Recents>>, toutes: bool, defile: usize, choix: usize, arme: Option<usize>,
     survol: Option<(usize, Zone, Instant)>, sortie: Option<Instant>, menage: Option<Vec<menage::Ligne>>, bilan: Option<String>, defile_titre: bool, vu_souris: Instant, rythme: u32, gele: Option<(u32, Instant)>, souris: (i32, i32), mois: i32, traine: Option<Action>,
     /// Élément sur lequel on vient de cliquer : son menu ne se rouvre pas tant que la souris n'en est pas sortie.
-    pub tait: Option<(usize, Zone)>, pub prise: Option<Prise>, pub en_jeu: bool, anime: bool, suivi_souris: bool,
+    pub tait: Option<(usize, Zone)>, pub prise: Option<Prise>, pub en_jeu: bool, anime: bool, pub lien: crate::fond::Lien,
+    pub sf: sansfil::Partage, pub sfo: Option<sansfil::Ordres>, pub volet: u8, pub mdp: Option<(sansfil::Reseau, String)>, pub mdp_vu: bool, suivi_souris: bool,
 }
 
 /// « Éditeur » se trouve en tapant « editeur ».
-fn graine(s: &str) -> u64 { let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
+pub fn graine(s: &str) -> u64 { let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
 
 impl Ui {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(cfg: Config, cfg_ok: bool, g: Gfx, menu: HWND, vign: HWND, ic: Icones, perf: (perf::Partage, Arc<perf::Reglages>), ia: ia::Partage, media: (media::Partage, Sender<Ordre>), rap: (rapides::Partage, Sender<rapides::Ordre>)) -> Ui {
+    pub fn new(cfg: Config, cfg_ok: bool, g: Gfx, menu: HWND, vign: HWND, alt: crate::bascule::Alt, ile: crate::ile::Ile, ic: Icones, perf: (perf::Partage, Arc<perf::Reglages>), ia: ia::Partage, media: (media::Partage, Sender<Ordre>), rap: (rapides::Partage, Sender<rapides::Ordre>)) -> Ui {
         Ui {
-            cfg, cfg_ok, g, barres: vec![],
+            lien: Default::default(), sf: Default::default(), sfo: None, volet: 0, mdp: None, mdp_vu: false,
+            ile, alt, mru: vec![], cfg, cfg_ok, g, barres: vec![],
             menu: Menu { hwnd: menu, vign, s: None, zone: None, barre: 0, ech: 1.0, x: 0, y: 0, w: 0.0, h: 0.0, ouvert: None, zones: vec![], vignettes: vec![], vdef: vec![], vus: vec![], nb: 0, empreinte: 0 },
             suivi: Suivi::default(), ic, ep: vec![], ouv: vec![], actif: 0, clignote: HashSet::new(), fermees: HashMap::new(), tourne: HashSet::new(), chemins: HashMap::new(), perf: perf.0, reg: perf.1, ia, media: media.0, ordres: media.1, rap: rap.0, rapo: rap.1,
             audio: Default::default(), son: None, batterie: None, catalogue: Default::default(), filtre: String::new(), index: Default::default(), trouvailles: vec![], oubli: None, recents: Default::default(), toutes: false, defile: 0, choix: 0, arme: None, vu_souris: Instant::now(), rythme: 0, survol: None, sortie: None, menage: None, bilan: None, defile_titre: false, gele: None, souris: (i32::MIN, 0), mois: 0, traine: None, tait: None, prise: None, en_jeu: false, anime: false, suivi_souris: false,
@@ -169,7 +177,7 @@ impl Ui {
         let Some(Zone::Epinglee(c) | Zone::Ouverte(c)) = self.menu.zone.clone() else { return };
         if !self.appli(&c).map(|a| !a.fens.is_empty() || (self.menu.nb == 0 && self.vivante(a))).unwrap_or(false) { self.ferme_menu(); } else { self.dessine_menu(true); }
     }
-    fn est_a_nous(&self, h: HWND) -> bool { h == self.menu.hwnd || h == self.menu.vign || self.barres.iter().any(|b| b.hwnd == h) }
+    fn est_a_nous(&self, h: HWND) -> bool { h == self.menu.hwnd || h == self.menu.vign || h == self.ile.hwnd || self.alt.contient(h) || self.barres.iter().any(|b| b.hwnd == h) }
     /// Masque tout pendant un jeu. Rend vrai si l'état a changé.
     pub unsafe fn verifie_jeu(&mut self) -> bool {
         let l = toutes();
@@ -191,6 +199,9 @@ impl Ui {
         for i in 0..self.barres.len() { if self.barres[i].visible { self.maj_fond(i, &l); } }
         let jeu = !self.barres.is_empty() && self.barres.iter().all(|b| !b.visible);
         if jeu != self.en_jeu { self.en_jeu = jeu; self.reg.pause.store(jeu, Relaxed); }
+        // l'île s'efface dès qu'une appli occupe tout son écran
+        let libre = !jeu && self.barres.first().map(|b| b.visible && !pe[0] && (self.cfg.ile_agrandie || agrandie(b.ecran, &l).is_none())).unwrap_or(false);
+        self.ile_place(libre);
         if change { self.ferme_menu(); }
         change
     }
@@ -209,6 +220,7 @@ impl Ui {
         self.barres[i].fond = f;
     }
     pub unsafe fn au_dessus(&self) {
+        if self.ile.visible { let _ = SetWindowPos(self.ile.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         for b in self.barres.iter().filter(|b| b.visible) { let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
     }
 
@@ -238,7 +250,7 @@ impl Ui {
         let ics: HashMap<String, Option<Paire>> = self.ep.iter().chain(&ouv).map(|a| (a.cle.clone(), self.ic.prend(a, px))).collect();
 
         // on ne redessine que si quelque chose de visible a changé
-        let e = graine(&format!("{:.0}|{:.0}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}", m.cpu, m.ram, m.gpu.map(|x| x as i32), m.reseau, ias, mus.as_ref().map(|m| (&m.titre, m.joue)), hh, dd, sur, self.son, self.actif,
+        let e = graine(&format!("{:.0}|{:.0}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}", m.cpu, m.ram, m.gpu.map(|x| x as i32), (m.reseau, m.signal), ias, mus.as_ref().map(|m| (&m.titre, m.joue)), hh, dd, sur, self.son, self.actif,
             self.g.generation, self.clignote.len(), ep.iter().chain(&ouv).map(|a| (&a.cle, self.fens_de(a, ecran).len())).collect::<Vec<_>>(), ics.values().filter(|x| x.is_some()).count(), (self.batterie.map(|b| (b.pct, b.secteur)), self.barres[n].fond, self.ep.iter().map(|a| (self.tourne.contains(&a.cle), a.fens.len(), a.epingle.as_ref().map(|e| e.groupe.clone()))).collect::<Vec<_>>(), self.prise.as_ref().filter(|p| p.actif && p.barre == n).map(|p| (p.cle.clone(), self.souris)))));
         if e == self.barres[n].empreinte { self.barres[n].s = Some(s); return; }
         self.barres[n].empreinte = e;
@@ -255,6 +267,7 @@ impl Ui {
         let lh = self.g.largeur(&dd, 11.0 * k, 500).max(self.g.largeur(&hh, 13.0 * k, 600)) + 22.0 * k;
         let mut el: Vec<(Zone, f32)> = vec![];
         if mus.is_some() { el.push((Zone::Musique, 40.0 * k)); }
+        if self.cfg.presse_papiers { el.push((Zone::Presse, 36.0 * k)); }
         if self.cfg.applis_cachees { el.push((Zone::Cachees, 34.0 * k)); }
         el.push((Zone::Reseau, 38.0 * k)); el.push((Zone::Son, 38.0 * k));
         if self.batterie.is_some() { el.push((Zone::Batterie, 66.0 * k)); }
@@ -306,7 +319,8 @@ impl Ui {
             match zo {
                 Zone::Musique => note(&self.g, c.cx(), c.cy(), 15.0 * k, co, mus.as_ref().map(|m| m.joue).unwrap_or(false)),
                 Zone::Cachees => { let (cx, cy, d) = (c.cx(), c.cy(), 4.5 * k); self.g.poly(&[(cx - d, cy + d * 0.5), (cx, cy - d * 0.5), (cx + d, cy + d * 0.5)], false, co, 1.6 * k); }
-                Zone::Reseau => reseau(&self.g, c.cx(), c.cy(), 17.0 * k, co, m.reseau),
+                Zone::Presse => presse_papiers(&self.g, c.cx(), c.cy(), 16.0 * k, co),
+                Zone::Reseau => reseau(&self.g, c.cx(), c.cy(), 17.0 * k, co, m.reseau, m.signal),
                 Zone::Son => haut_parleur(&self.g, c.cx(), c.cy(), 16.0 * k, co, self.son),
                 Zone::Batterie => {
                     let Batterie { pct: p, secteur: ch, .. } = self.batterie.unwrap_or_default();
@@ -506,7 +520,7 @@ impl Ui {
 
     // ---- menu ----
     /// Les menus d'ajout et Démarrer restent ouverts jusqu'à un clic ailleurs, pour laisser taper une recherche.
-    pub fn fige(&self) -> bool { matches!(self.menu.zone, Some(Zone::Ajouter | Zone::Demarrer | Zone::Recherche)) }
+    pub fn fige(&self) -> bool { self.mdp.is_some() || matches!(self.menu.zone, Some(Zone::Ajouter | Zone::Demarrer | Zone::Recherche)) }
     /// Ouvre ou ferme un menu à recherche. Sans souris dessus (touche Windows), sur l'écran du curseur.
     pub unsafe fn bascule_recherche(&mut self, z: Zone) {
         if self.menu.zone.as_ref() == Some(&z) { self.ferme_menu(); return; }
@@ -608,6 +622,10 @@ impl Ui {
         if self.oubli.map(|t| t.elapsed().as_secs() > 120).unwrap_or(false) { self.oubli = None; cherche::oublie(&self.index); }
     }
     pub unsafe fn tape(&mut self, c: char) {
+        if let Some((_, m)) = &mut self.mdp {
+            match c { '\u{8}' => { m.pop(); } '\u{1b}' => self.mdp = None, c if !c.is_control() && m.chars().count() < 63 => m.push(c), _ => return }
+            self.dessine_menu(true); return;
+        }
         if !self.fige() { return; }
         self.choix = 0;
         match c { '\u{8}' => { self.filtre.pop(); } '\u{1b}' => { self.ferme_menu(); return; } '\r' => return, c if !c.is_control() && self.filtre.chars().count() < 60 => self.filtre.push(c), _ => {} }
@@ -616,6 +634,7 @@ impl Ui {
     }
     /// Flèches et Entrée. Rend l'appli à lancer, s'il y en a une.
     pub unsafe fn touche_menu(&mut self, v: VIRTUAL_KEY) -> Option<Epingle> {
+        if self.mdp.is_some() { if v == VK_RETURN { self.wifi_valide(); } return None; }
         if !self.fige() { return None; }
         if self.menu.zone == Some(Zone::Recherche) {
             let n = self.trouvailles.len();
@@ -828,8 +847,10 @@ impl Ui {
         }
         let premier = self.menu.zone.is_none();
         self.reg.details.store(z == Zone::Perf, Relaxed);
-        if z == Zone::Reseau { let _ = self.rapo.send(rapides::Ordre::Lit); }
+        self.volet = 0; self.mdp = None;
+        if z == Zone::Reseau { let _ = self.rapo.send(rapides::Ordre::Lit); if let Some(o) = &self.sfo { let _ = o.bt.send(sansfil::OrdreBt::Lit); } }
         self.mois = 0;
+        if z == Zone::Presse { self.defile = 0; }
         self.menu.zone = Some(z);
         self.menu.barre = n;
         self.menu.ech = self.barres[n].ech;
@@ -864,7 +885,7 @@ impl Ui {
     }
     pub unsafe fn ferme_menu(&mut self) {
         self.gele = None;
-        self.menage = None; self.bilan = None;
+        self.menage = None; self.bilan = None; self.mdp = None;
         if self.menu.zone == Some(Zone::Recherche) { self.oubli = Some(Instant::now()); self.trouvailles.clear(); }
         if self.menu.zone.take().is_none() { return; }
         self.reg.details.store(false, Relaxed);
@@ -911,6 +932,8 @@ impl Ui {
     pub unsafe fn rafraichit(&mut self) {
         if self.en_jeu { return; }
         self.rattrape_survol();
+        self.alt_rafraichit();
+        self.ile_nouvelles();
         self.dessine_barres();
         if self.menu.zone.is_some() && self.menu.zone != Some(Zone::Musique) && self.traine.is_none() { self.dessine_menu(true); }
     }
@@ -962,6 +985,7 @@ impl Ui {
             Zone::Ajouter => self.m_ajouter(r, p),
             Zone::Demarrer => self.m_demarrer(r, p),
             Zone::Recherche => self.m_recherche(r, p),
+            Zone::Presse => self.m_presse(r, p),
             Zone::Son => self.m_son(r, p),
             Zone::Reseau => self.m_reseau(r, p),
             Zone::Batterie => self.m_batterie(r),
@@ -977,7 +1001,7 @@ impl Ui {
     fn taille(&self, z: &Zone) -> (f32, f32) {
         match z {
             Zone::Perf if self.menage.is_some() => (372.0, 114.0 + (self.menage.as_ref().unwrap().len().clamp(1, MENAGE)) as f32 * 32.0),
-            Zone::Perf => { let m = self.perf.lock().unwrap(); (372.0, 28.0 + (if m.gpu.is_some() { 3.0 } else { 2.0 }) * 58.0 + 48.0 + if m.top.is_empty() { 0.0 } else { 14.0 + m.top.len() as f32 * 24.0 } + 48.0) }
+            Zone::Perf => { let m = self.perf.lock().unwrap(); (372.0, 28.0 + (if m.gpu.is_some() { 3.0 } else { 2.0 }) * 58.0 + 48.0 + if m.top.is_empty() { 0.0 } else { 14.0 + m.top.len() as f32 * 24.0 } + 48.0 + if self.cfg.fond { 30.0 } else { 0.0 }) }
             Zone::Ia => { let l = self.ia.lock().unwrap(); (340.0, 24.0 + 46.0 + l.iter().map(haut_ia).sum::<f32>().max(48.0)) }
             Zone::Demarrer => { let b = &self.barres[self.menu.barre.min(self.barres.len() - 1)]; let hmax = (b.y - b.rc.top) as f32 / b.ech - 24.0; (680.0, 720.0f32.min(hmax)) }
             Zone::Recherche => (620.0, if self.filtre.is_empty() { 64.0 } else {
@@ -989,8 +1013,9 @@ impl Ui {
             Zone::Musique => (400.0, 166.0),
             Zone::Groupe(g) => { let n = self.membres(g).len().max(1); let c = colonnes(n); (c as f32 * 84.0 + 20.0, n.div_ceil(c) as f32 * 78.0 + 42.0) }
             Zone::Heure => (300.0, 326.0),
+            Zone::Presse => (360.0, { let n = presse::nombre(); if n == 0 { 96.0 } else { 56.0 + n.min(COPIES) as f32 * 56.0 } }),
             Zone::Son => (290.0, 60.0),
-            Zone::Reseau => (384.0, if self.rap.lock().unwrap().luminosite.is_some() { 446.0 } else { 408.0 }),
+            Zone::Reseau => { let n = self.sf.lock().unwrap().appareils.len().min(3); (384.0, 300.0 + if self.rap.lock().unwrap().luminosite.is_some() { 38.0 } else { 0.0 } + if n > 0 { 32.0 + n as f32 * 44.0 } else { 0.0 }) }
             Zone::Batterie => (300.0, 134.0),
             Zone::Cachees => { let n = zone::liste().len().max(1); let c = colonnes(n); if zone::liste().is_empty() { (230.0, 52.0) } else { ((c as f32 * 40.0 + 20.0).max(170.0), n.div_ceil(c) as f32 * 40.0 + 38.0) } }
             Zone::Epinglee(c) | Zone::Ouverte(c) if self.menu.nb == 0 && self.appli(c).map(|a| a.fens.is_empty()).unwrap_or(true) => (230.0, 104.0),
@@ -1048,6 +1073,12 @@ impl Ui {
                 self.g.txt(&if mo >= 1000.0 { format!("{} Go", virg(mo / 1024.0, 1)) } else { format!("{mo:.0} Mo") }, R::new(r.x + 262.0, y, 90.0, 24.0), 12.0, 500, Al::D, bl(0.65));
                 y += 24.0;
             }
+        }
+        if self.cfg.fond {
+            let c = self.lien.cout;
+            let y = r.bottom() - 86.0;
+            self.g.txt("Fond animé", R::new(r.x + 20.0, y, 100.0, 26.0), 12.0, 600, Al::G, bl(0.9));
+            self.g.txt(&if c.pause > 0 { "en pause".into() } else { format!("{} % · GPU {:.0} % · {} Mo", virg(c.cpu as f64, 1), m.gpu_fond, c.ram / 1048576) }, R::new(r.x + 120.0, y, r.w - 140.0, 26.0), 12.0, 500, Al::D, bl(0.65));
         }
         let c = R::new(r.x + 14.0, r.bottom() - 52.0, r.w - 28.0, 38.0);
         self.g.rr(c, 12.0, bl(if c.has(p.0, p.1) { 0.18 } else { 0.09 }));
@@ -1222,29 +1253,178 @@ impl Ui {
         self.menu.zones.push((b, Action::Volume));
     }
     /// Réglages rapides : bascules directes et raccourcis vers les options de Windows.
+    /// Une ligne par appareil : cliquer le connecte ou le déconnecte.
+    unsafe fn ligne_appareil(&mut self, c: R, p: (f32, f32), a: &sansfil::Appareil) {
+        let s = c.has(p.0, p.1);
+        let cours = self.sf.lock().unwrap().actif(&a.id);
+        if s { self.g.rr(c, 12.0, bl(0.10)); }
+        self.g.rond(c.x + 23.0, c.cy(), 15.0, bl(if a.connecte { 0.92 } else { 0.12 }));
+        appareil(&self.g, a.genre, c.x + 23.0, c.cy(), 17.0, if a.connecte { gris(0.05, 1.0) } else { bl(0.9) });
+        let d = if cours { if a.connecte { "Déconnexion…".into() } else { "Connexion…".into() } } else if a.connecte { a.pile.map(|v| format!("Connecté · {v} %")).unwrap_or("Connecté".into()) } else if a.audio { "Déconnecté".into() } else { "Allume-le pour le connecter".to_string() };
+        self.g.txt(&a.nom, R::new(c.x + 48.0, c.y + 4.0, c.w - 150.0, 19.0), 12.5, 600, Al::G, bl(0.96));
+        self.g.txt(&d, R::new(c.x + 48.0, c.y + 22.0, c.w - 150.0, 16.0), 10.5, 500, Al::G, bl(0.55));
+        if a.agit() && !cours { self.pastille(R::new(c.right() - 96.0, c.cy() - 13.0, 88.0, 26.0), if a.connecte { "Déconnecter" } else { "Connecter" }, s); }
+        self.menu.zones.push((c, if a.agit() && !cours { Action::Appareil(a.id.clone()) } else { Action::Rien }));
+    }
+    unsafe fn pastille(&mut self, c: R, t: &str, on: bool) {
+        self.g.rr(c, c.h / 2.0, bl(if on { 0.92 } else { 0.12 }));
+        self.g.txt(t, c, 11.0, 600, Al::C, if on { gris(0.05, 1.0) } else { bl(0.85) });
+    }
+    pub unsafe fn volet(&mut self, n: u8) {
+        self.volet = n; self.defile = 0; self.mdp = None;
+        if let Some(o) = &self.sfo { if n == 1 { let _ = o.wifi.send(sansfil::OrdreWifi::Lit); } if n == 2 { let _ = o.bt.send(sansfil::OrdreBt::Lit); } }
+        self.dessine_menu(true);
+    }
+    pub unsafe fn bt(&mut self, o: sansfil::OrdreBt) { if let Some(s) = &self.sfo { let _ = s.bt.send(o); } }
+    /// Clic sur un réseau. Vrai s'il faut le clavier, pour un mot de passe.
+    pub unsafe fn wifi_choisit(&mut self, ssid: &str) -> bool {
+        let Some(n) = self.sf.lock().unwrap().reseaux.iter().find(|n| n.ssid == ssid).cloned() else { return false };
+        let Some(o) = &self.sfo else { return false };
+        if n.connecte { let _ = o.wifi.send(sansfil::OrdreWifi::Deconnecte); }
+        else if !n.profil.is_empty() || !n.protege { let _ = o.wifi.send(sansfil::OrdreWifi::Connecte(n, None)); }
+        else if n.entreprise() { lance("ms-availablenetworks:".into(), String::new()); }
+        else { self.mdp_vu = false; self.mdp = Some((n, String::new())); self.dessine_menu(true); return true; }
+        self.dessine_menu(true);
+        false
+    }
+    pub unsafe fn wifi_valide(&mut self) {
+        // une clé WPA fait au moins 8 caractères
+        if self.mdp.as_ref().map(|m| m.1.chars().count() < 8).unwrap_or(true) { return; }
+        if let (Some((n, m)), Some(o)) = (self.mdp.take(), &self.sfo) { let _ = o.wifi.send(sansfil::OrdreWifi::Connecte(n, Some(m))); }
+        self.dessine_menu(true);
+    }
+    /// Listes des réseaux ou des appareils, à la place de l'accueil du menu.
+    unsafe fn m_volet(&mut self, r: R, p: (f32, f32)) {
+        let wifi = self.volet == 1;
+        let ret = R::new(r.x + 10.0, r.y + 9.0, 150.0, 30.0);
+        if ret.has(p.0, p.1) { self.g.rr(R::new(ret.x, ret.y, 34.0, ret.h), 10.0, bl(0.12)); }
+        self.g.poly(&[(ret.x + 19.0, ret.cy() - 5.0), (ret.x + 14.0, ret.cy()), (ret.x + 19.0, ret.cy() + 5.0)], false, bl(0.9), 1.7);
+        self.g.txt(if wifi { "Wi-Fi" } else { "Bluetooth" }, R::new(ret.x + 38.0, ret.y, 110.0, ret.h), 14.0, 600, Al::G, bl(0.96));
+        self.menu.zones.push((ret, Action::Volet(0)));
+        let etat = { let e = self.rap.lock().unwrap(); if wifi { e.wifi } else { e.bluetooth } };
+        if let Some(on) = etat {
+            let c = R::new(r.right() - 58.0, r.y + 14.0, 40.0, 21.0);
+            self.g.rr(c, 10.5, bl(if on { 0.92 } else { 0.18 }));
+            self.g.rond(if on { c.right() - 10.5 } else { c.x + 10.5 }, c.cy(), 7.0, if on { gris(0.05, 1.0) } else { bl(0.9) });
+            self.menu.zones.push((c, Action::Tuile(if wifi { 0 } else { 1 })));
+        }
+        let pied = R::new(r.x + 12.0, r.bottom() - 42.0, r.w - 24.0, 32.0);
+        let absent = self.sf.lock().unwrap().wifi_absent;
+        let (aff, dit, cherche, refus) = { let e = self.sf.lock().unwrap(); ((e.appareils.clone(), e.proches.clone(), e.reseaux.clone()), e.dit().map(str::to_string), e.cherche, e.wifi_refuse) };
+        let a = R::new(pied.x + 4.0, pied.y + 2.0, 158.0, 28.0);
+        let b = R::new(pied.right() - 122.0, pied.y + 2.0, 118.0, 28.0);
+        self.pastille(a, if wifi { "Actualiser" } else if cherche { "Recherche en cours…" } else { "Ajouter un appareil" }, a.has(p.0, p.1) && !cherche);
+        self.pastille(b, "Plus d'options", b.has(p.0, p.1));
+        self.menu.zones.push((a, if wifi { Action::Volet(1) } else if cherche { Action::Rien } else { Action::Decouvre }));
+        self.menu.zones.push((b, Action::Ouvre(if wifi { "ms-settings:network-wifi" } else { "ms-settings:bluetooth" }.into())));
+        let mut y = r.y + 46.0;
+        if let Some(t) = &dit { self.g.txt(t, R::new(r.x + 20.0, y, r.w - 40.0, 22.0), 11.5, 500, Al::G, bl(0.75)); y += 24.0; }
+        if etat == Some(false) { self.g.txt(if wifi { "Le Wi-Fi est coupé" } else { "Le Bluetooth est coupé" }, R::new(r.x, y + 30.0, r.w, 30.0), 12.5, 500, Al::C, bl(0.55)); return; }
+        if let Some((n, m)) = self.mdp.clone() {
+            self.g.txt(&format!("Mot de passe de « {} »", n.ssid), R::new(r.x + 20.0, y + 8.0, r.w - 40.0, 22.0), 13.0, 600, Al::G, bl(0.95));
+            let c = R::new(r.x + 20.0, y + 38.0, r.w - 40.0, 38.0);
+            self.g.rr(c, 12.0, bl(0.12));
+            self.g.bord(c.inset(0.5), 11.5, bl(0.35), 1.0);
+            let vu = self.mdp_vu;
+            let (t, gras, place) = if vu { (13.5, 500, c.w - 66.0) } else { (15.0, 600, c.w - 66.0) };
+            let mut pts: String = if vu { m.clone() } else { "•".repeat(m.chars().count()) };
+            // trop long : on garde la fin, là où l'on tape
+            let mut l = if pts.is_empty() { 0.0 } else { self.g.largeur(&pts, t, gras) };
+            while l > place { pts.remove(0); l = self.g.largeur(&pts, t, gras); }
+            self.g.txt(if m.is_empty() { "8 caractères au moins" } else { &pts }, R::new(c.x + 14.0, c.y, c.w - 58.0, c.h), if m.is_empty() { 12.5 } else { t }, if m.is_empty() { 500 } else { gras }, Al::G, bl(if m.is_empty() { 0.4 } else { 0.97 }));
+            self.g.rr(R::new(c.x + 13.0 + l, c.y + 11.0, 1.5, 16.0), 0.7, bl(0.9));
+            let o = R::new(c.right() - 38.0, c.y + 3.0, 34.0, c.h - 6.0);
+            let so = o.has(p.0, p.1);
+            if so { self.g.rr(o, 9.0, bl(0.14)); }
+            oeil(&self.g, o.cx(), o.cy(), 17.0, bl(if so || vu { 0.95 } else { 0.6 }), vu);
+            self.menu.zones.push((o, Action::Oeil));
+            let pret = m.chars().count() >= 8;
+            let v = R::new(c.right() - 120.0, c.bottom() + 12.0, 120.0, 30.0);
+            let x = R::new(v.x - 98.0, v.y, 90.0, 30.0);
+            self.pastille(v, "Se connecter", pret);
+            self.pastille(x, "Annuler", x.has(p.0, p.1));
+            self.menu.zones.push((v, Action::Valide));
+            self.menu.zones.push((x, Action::Volet(1)));
+            return;
+        }
+        let (app, proches, res) = aff;
+        let place = (((pied.y - 4.0 - y) / 44.0) as usize).max(1);
+        // réseaux, ou appareils connus puis appareils à portée
+        let total = if wifi { res.len() } else { app.len() + proches.len() };
+        self.defile = self.defile.min(total.saturating_sub(place));
+        if total == 0 {
+            self.g.txt(if wifi { if refus { "Windows demande d'activer la localisation pour lister les réseaux" } else if absent { "Pas de carte Wi-Fi sur ce PC" } else { "Recherche des réseaux…" } } else { "Aucun appareil enregistré" }, R::new(r.x + 20.0, y + 30.0, r.w - 40.0, 30.0), 12.0, 500, Al::C, bl(0.6));
+            if wifi && refus { let c = R::new(r.cx() - 60.0, y + 70.0, 120.0, 30.0); self.pastille(c, "Autoriser", c.has(p.0, p.1)); self.menu.zones.push((c, Action::Ouvre("ms-settings:privacy-location".into()))); }
+            return;
+        }
+        for i in self.defile..total.min(self.defile + place) {
+            let c = R::new(r.x + 12.0, y, r.w - 24.0, 42.0);
+            y += 44.0;
+            if !wifi && i < app.len() { self.ligne_appareil(c, p, &app[i]); continue; }
+            let s = c.has(p.0, p.1);
+            if s { self.g.rr(c, 12.0, bl(0.10)); }
+            let (nom, sous, id, bouton) = if wifi { let n = &res[i]; (n.ssid.clone(), if n.connecte { "Connecté" } else if !n.profil.is_empty() { "Enregistré" } else if n.entreprise() { "Identifiants demandés" } else if n.protege { "Protégé" } else { "Ouvert, sans protection" }, n.ssid.clone(), if n.connecte { "Déconnecter" } else { "Connecter" }) } else { let d = &proches[i - app.len()]; (d.1.clone(), "À portée, pas encore ajouté", d.0.clone(), "Ajouter") };
+            let cours = self.sf.lock().unwrap().actif(&id);
+            let on = wifi && res[i].connecte;
+            self.g.rond(c.x + 23.0, c.cy(), 15.0, bl(if on { 0.92 } else { 0.12 }));
+            let co = if on { gris(0.05, 1.0) } else { bl(0.9) };
+            if wifi { ondes_wifi(&self.g, c.x + 23.0, c.cy() + 6.0, 16.0, co, res[i].signal); } else { appareil(&self.g, sansfil::Genre::Autre, c.x + 23.0, c.cy(), 17.0, co); }
+            self.g.txt(&nom, R::new(c.x + 48.0, c.y + 4.0, c.w - 150.0, 19.0), 12.5, 600, Al::G, bl(0.96));
+            self.g.txt(if cours { "Connexion…" } else { sous }, R::new(c.x + 48.0, c.y + 22.0, c.w - 150.0, 16.0), 10.5, 500, Al::G, bl(0.55));
+            if !cours { self.pastille(R::new(c.right() - 96.0, c.cy() - 13.0, 88.0, 26.0), bouton, s); }
+            self.menu.zones.push((c, if cours { Action::Rien } else if wifi { Action::Wifi(id) } else { Action::Associe(id) }));
+        }
+        if total > place { let h = place as f32 * 44.0; let y0 = y - h; self.g.rr(R::new(r.right() - 7.0, y0 + h * self.defile as f32 / total as f32, 3.0, (h * place as f32 / total as f32).max(18.0)), 1.5, bl(0.3)); }
+    }
     unsafe fn m_reseau(&mut self, r: R, p: (f32, f32)) {
+        if self.volet > 0 { return self.m_volet(r, p); }
         let m = self.perf.lock().unwrap().clone();
         let e = self.rap.lock().unwrap().clone();
         let nom = match m.reseau { Reseau::Aucun => "Hors ligne".into(), _ if !e.reseau.is_empty() => e.reseau.clone(), Reseau::Wifi => "Wi-Fi".to_string(), Reseau::Cable => "Câble réseau".into() };
         self.g.txt(&nom, R::new(r.x + 20.0, r.y + 12.0, 170.0, 24.0), 14.0, 600, Al::G, bl(0.96));
         self.g.txt(&format!("↓ {}   ↑ {}", debit(m.recu), debit(m.envoye)), R::new(r.x + 180.0, r.y + 12.0, r.w - 200.0, 24.0), 11.5, 500, Al::D, bl(0.55));
         self.menu.zones.push((R::new(r.x, r.y, r.w, 44.0), Action::Clic(Zone::Reseau)));
-        let (w, h) = ((r.w - 32.0 - 16.0) / 3.0, 66.0);
-        for (i, t) in rapides::TUILES.iter().enumerate() {
-            let c = R::new(r.x + 16.0 + (i % 3) as f32 * (w + 8.0), r.y + 48.0 + (i / 3) as f32 * (h + 8.0), w, h);
+        // l'icône allume ou éteint, le reste de la tuile ouvre la liste
+        let w = (r.w - 32.0 - 8.0) / 2.0;
+        let app = self.sf.lock().unwrap().appareils.clone();
+        let relies: Vec<&str> = app.iter().filter(|a| a.connecte).map(|a| a.nom.as_str()).collect();
+        for i in 0..2 {
+            let c = R::new(r.x + 16.0 + i as f32 * (w + 8.0), r.y + 46.0, w, 58.0);
+            let rond = R::new(c.x, c.y, 52.0, c.h);
+            let etat = if i == 0 { e.wifi } else { e.bluetooth };
+            let on = etat == Some(true);
             let s = c.has(p.0, p.1);
-            // une bascule a un état connu ; sinon la tuile ouvre l'option dans Windows
-            let etat = match i { 0 => e.wifi, 1 => e.bluetooth, 2 => Some(e.sombre), _ => None };
-            let actif = etat == Some(true);
+            self.g.rr(c, 15.0, bl(if s && !rond.has(p.0, p.1) { 0.16 } else { 0.08 }));
+            self.g.rond(c.x + 29.0, c.cy(), 18.0, if on { bl(if rond.has(p.0, p.1) { 1.0 } else { 0.92 }) } else { bl(if rond.has(p.0, p.1) { 0.28 } else { 0.14 }) });
+            self.pictogramme(match (i, etat) { (0, Some(false)) => 17, (1, Some(false)) => 16, _ => i }, R::new(c.x + 19.0, c.cy() - 10.0, 20.0, 20.0), on, 1.0);
+            let sous = if etat == Some(false) { "Désactivé".into() } else if i == 0 { if m.reseau == Reseau::Wifi { match m.signal { Some(0 | 1) => "Signal faible".into(), Some(2) => "Signal moyen".into(), Some(_) => "Signal excellent".into(), None => nom.clone() } } else { "Voir les réseaux".into() } } else if relies.is_empty() { "Voir les appareils".into() } else if relies.len() > 1 { format!("{} appareils reliés", relies.len()) } else { relies[0].to_string() };
+            self.g.txt(rapides::TUILES[i].0, R::new(c.x + 55.0, c.y + 10.0, c.w - 78.0, 20.0), 12.5, 600, Al::G, bl(0.96));
+            self.g.txt(&sous, R::new(c.x + 55.0, c.y + 29.0, c.w - 78.0, 17.0), 10.5, 500, Al::G, bl(0.55));
+            chevron(&self.g, c.right() - 15.0, c.cy(), bl(if s { 0.9 } else { 0.4 }));
+            self.menu.zones.push((c, Action::Volet(i as u8 + 1)));
+            self.menu.zones.push((rond, Action::Tuile(i)));
+        }
+        let mut y = r.y + 112.0;
+        if !app.is_empty() {
+            self.g.txt("Appareils Bluetooth", R::new(r.x + 20.0, y, 200.0, 24.0), 11.0, 600, Al::G, bl(0.5));
+            if let Some(t) = self.sf.lock().unwrap().dit().map(str::to_string) { self.g.txt(&t, R::new(r.x + 140.0, y, r.w - 160.0, 24.0), 10.5, 500, Al::D, bl(0.7)); }
+            y += 26.0;
+            for a in app.iter().take(3) { self.ligne_appareil(R::new(r.x + 12.0, y, r.w - 24.0, 42.0), p, a); y += 44.0; }
+            y += 6.0;
+        }
+        let (w, h) = ((r.w - 32.0 - 4.0 * 6.0) / 5.0, 58.0);
+        for (k, i) in (2..rapides::TUILES.len()).enumerate() {
+            let t = &rapides::TUILES[i];
+            let c = R::new(r.x + 16.0 + (k % 5) as f32 * (w + 6.0), y + (k / 5) as f32 * (h + 6.0), w, h);
+            let s = c.has(p.0, p.1);
+            let actif = i == 2 && e.sombre;
             self.g.rr(c, 13.0, if actif { bl(if s { 1.0 } else { 0.92 }) } else { bl(if s { 0.16 } else { 0.08 }) });
-            let co = if actif { 0.05 } else { 1.0 };
-            let ic = match (i, etat) { (0, Some(false)) => 17, (1, Some(false)) => 16, _ => t.1 };
-            self.pictogramme(ic, R::new(c.x + 10.0, c.y + 9.0, 20.0, 20.0), actif, if actif { 1.0 } else { 0.92 });
-            if etat.is_none() { let (x, y, d) = (c.right() - 15.0, c.y + 16.0, 3.0); self.g.poly(&[(x - d * 0.5, y - d), (x + d * 0.6, y), (x - d * 0.5, y + d)], false, bl(if s { 0.9 } else { 0.4 }), 1.4); }
-            self.g.txt(t.0, R::new(c.x + 11.0, c.y + 38.0, c.w - 16.0, 20.0), 11.5, 600, Al::G, gris(co, if actif { 1.0 } else { 0.88 }));
+            self.pictogramme(t.1, R::new(c.cx() - 10.0, c.y + 9.0, 20.0, 20.0), actif, if actif { 1.0 } else { 0.92 });
+            let court = match i { 2 => "Sombre", 3 => "Avion", 4 => "Partage", 6 => "Nuit", 8 => "Notifs", 11 => "Accès", _ => t.0 };
+            self.g.txt(court, R::new(c.x, c.y + 34.0, c.w, 18.0), 10.5, 600, Al::C, gris(if actif { 0.05 } else { 1.0 }, 0.9));
             self.menu.zones.push((c, Action::Tuile(i)));
         }
-        let mut y = r.y + 48.0 + 4.0 * (h + 8.0) + 2.0;
+        y += 2.0 * (h + 6.0) + 6.0;
         let vol = self.son.unwrap_or((0.0, true));
         for (ic, v, a) in [(12, e.luminosite.map(|l| l as f32 / 100.0), Action::Luminosite), (13, Some(vol.0), Action::Volume)] {
             let Some(v) = v else { continue };
@@ -1349,6 +1529,67 @@ impl Ui {
             self.menu.zones.push((b, Action::Ferme(f.h)));
         }
     }
+    unsafe fn m_presse(&mut self, r: R, p: (f32, f32)) {
+        let (l, courant) = presse::liste();
+        self.menu.zones.push((r, Action::Rien));
+        self.g.txt("Presse-papiers", R::new(r.x + 20.0, r.y + 12.0, 200.0, 24.0), 13.0, 600, Al::G, bl(0.95));
+        if l.is_empty() {
+            self.g.txt("Ce que tu copies apparaîtra ici", R::new(r.x, r.y + 42.0, r.w, 36.0), 12.0, 500, Al::C, bl(0.55));
+            return;
+        }
+        let c = R::new(r.right() - 98.0, r.y + 11.0, 84.0, 26.0);
+        self.g.rr(c, 9.0, bl(if c.has(p.0, p.1) { 0.20 } else { 0.08 }));
+        self.g.txt("Tout effacer", c, 11.5, 600, Al::C, bl(0.88));
+        self.menu.zones.push((c, Action::EffaceTout));
+        self.defile = self.defile.min(l.len().saturating_sub(COPIES));
+        let px = (28.0 * self.menu.ech).round() as i32;
+        for (j, i) in l.iter().skip(self.defile).take(COPIES).enumerate() {
+            let c = R::new(r.x + 8.0, r.y + 46.0 + j as f32 * 56.0, r.w - 16.0, 56.0);
+            let s = c.has(p.0, p.1);
+            if s { self.g.rr(c.inset(1.5), 12.0, bl(0.11)); }
+            // à gauche : l'image elle-même, l'icône du fichier, ou des lignes de texte
+            let q = R::new(c.x + 9.0, c.y + 9.0, 56.0, 38.0);
+            self.g.rr(q, 8.0, bl(0.07));
+            match (i.genre, &i.mini) {
+                (presse::Genre::Image, Some(m)) => {
+                    let k = ((q.w - 4.0) / m.w as f32).min((q.h - 4.0) / m.h as f32);
+                    let (w, h) = (m.w as f32 * k, m.h as f32 * k);
+                    self.g.image(graine(&format!("presse{}", i.id)), m, R::new(q.cx() - w / 2.0, q.cy() - h / 2.0, w, h), 1.0);
+                }
+                (presse::Genre::Fichiers, _) => {
+                    let ext = i.fichier.rsplit('\\').next().and_then(|n| n.rsplit_once('.')).map(|x| x.1.to_lowercase()).unwrap_or_default();
+                    let cle = if ext.is_empty() || matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url") { i.fichier.to_lowercase() } else { format!("type:{ext}") };
+                    let a = Appli { cle: cle.clone(), nom: i.titre.clone(), epingle: Some(Epingle { chemin: i.fichier.clone(), ..Default::default() }), fens: vec![] };
+                    let ic = self.ic.prend(&a, px);
+                    self.icone(ic, &cle, &i.titre, R::new(q.cx() - 14.0, q.cy() - 14.0, 28.0, 28.0), s, 1.0);
+                }
+                _ => for (k, w) in [26.0, 34.0, 18.0].into_iter().enumerate() { let y = q.cy() + (k as f32 - 1.0) * 8.0; self.g.trait_((q.cx() - 17.0, y), (q.cx() - 17.0 + w, y), bl(if s { 0.75 } else { 0.45 }), 2.0); },
+            }
+            let ici = i.id == courant;
+            let fin = if s || ici { 38.0 } else { 14.0 };
+            self.g.txt(&i.titre, R::new(c.x + 76.0, c.y + 9.0, c.w - 76.0 - fin, 20.0), 12.5, 500, Al::G, bl(if s || ici { 1.0 } else { 0.86 }));
+            let d = format!("{} · {}", if ici { "Copié" } else { &i.detail }, recents::depuis(i.quand));
+            self.g.txt(&d, R::new(c.x + 76.0, c.y + 29.0, c.w - 76.0 - fin, 17.0), 11.0, 500, Al::G, bl(if ici { 0.80 } else { 0.48 }));
+            self.menu.zones.push((c, Action::Recopie(i.id)));
+            let (x, y) = (c.right() - 21.0, c.cy());
+            if s {
+                let b = R::new(x - 14.0, y - 14.0, 28.0, 28.0);
+                let sb = b.has(p.0, p.1);
+                let (k, co) = (3.4, if sb { gris(0.05, 1.0) } else { bl(0.8) });
+                self.g.rond(x, y, 10.0, bl(if sb { 0.95 } else { 0.12 }));
+                self.g.trait_((x - k, y - k), (x + k, y + k), co, 1.5);
+                self.g.trait_((x - k, y + k), (x + k, y - k), co, 1.5);
+                self.menu.zones.push((b, Action::Efface(i.id)));
+            } else if ici {
+                self.g.rond(x, y, 9.0, bl(0.95));
+                self.g.poly(&[(x - 4.0, y + 0.2), (x - 1.2, y + 3.0), (x + 4.2, y - 3.2)], false, gris(0.05, 1.0), 1.7);
+            }
+        }
+        if l.len() > COPIES {
+            let (h, n) = (COPIES as f32 * 56.0, l.len() as f32);
+            self.g.rr(R::new(r.right() - 6.0, r.y + 46.0 + h * self.defile as f32 / n, 3.0, (h * COPIES as f32 / n).max(18.0)), 1.5, bl(0.3));
+        }
+    }
     /// Aperçus en direct fournis par Windows, dans une fenêtre posée sur le menu.
     unsafe fn vignettes(&mut self) {
         for v in self.menu.vignettes.drain(..) { let _ = DwmUnregisterThumbnail(v); }
@@ -1420,10 +1661,12 @@ impl Ui {
     }
     pub unsafe fn molette(&mut self, d: i32, z: Option<Zone>) {
         let z = z.or_else(|| self.menu.zone.clone());
-        if self.menu.zone == Some(Zone::Recherche) { return; }
+        if self.menu.zone == Some(Zone::Recherche) || self.mdp.is_some() { return; }
+        if self.menu.zone == Some(Zone::Reseau) && self.volet > 0 { self.defile = if d > 0 { self.defile.saturating_sub(1) } else { self.defile + 1 }; self.dessine_menu(true); return; }
         if self.fige() { self.arme = None; let q = if self.menu.zone == Some(Zone::Demarrer) { 2 } else { 3 }; self.defile = if d > 0 { self.defile.saturating_sub(q) } else { self.defile + q }; self.dessine_menu(true); return; }
         match z {
             Some(Zone::Son) | Some(Zone::Musique) => { let v = self.son.map(|s| s.0).unwrap_or(0.0); self.volume((v * 50.0).round() / 50.0 + d.signum() as f32 * 0.02); }
+            Some(Zone::Presse) if self.menu.zone == Some(Zone::Presse) => { self.defile = if d > 0 { self.defile.saturating_sub(1) } else { self.defile + 1 }; self.dessine_menu(true); }
             Some(Zone::Heure) if self.menu.zone == Some(Zone::Heure) => { self.mois -= d.signum(); self.dessine_menu(true); }
             _ => {}
         }
@@ -1614,8 +1857,15 @@ impl Ui {
             ecrit_image(self.barres[i].s.as_mut().unwrap(), &format!("{dossier}/barre_assortie{i}.bgra"));
             self.barres[i].fond = None;
         }
-        let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Recherche, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees];
+        let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Recherche, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Presse, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees];
         if let Some(a) = self.ouv.first() { l.push(Zone::Ouverte(a.cle.clone())); }
+        {
+            use sansfil::{Appareil as A, Genre::*, Reseau as N};
+            let mut e = self.sf.lock().unwrap();
+            e.appareils = vec![A::essai("WH-1000XM5", Casque, true, Some(80), true), A::essai("MX Master 3S", Souris, true, Some(55), false), A::essai("Enceinte JBL Flip", Casque, false, None, true), A::essai("Manette sans fil Xbox", Manette, false, None, false), A::essai("Clavier Keychron", Clavier, false, None, false), A::essai("iPhone", Telephone, false, None, false)];
+            e.proches = vec![("x".into(), "Galaxy Buds".into())];
+            e.reseaux = vec![N::essai("Réseau maison", 92, true, true, true), N::essai("Livebox-4F20", 71, true, false, false), N::essai("eduroam", 48, true, false, true), N::essai("Café gratuit", 30, false, false, false), N::essai("Freebox-A1", 12, true, false, false)];
+        }
         for z in l {
             let n = format!("{z:?}").split('(').next().unwrap().to_lowercase();
             self.survol = Some((0, z.clone(), Instant::now()));
@@ -1634,10 +1884,24 @@ impl Ui {
             ecrit_image(self.menu.s.as_mut().unwrap(), &format!("{dossier}/menu_{n}.bgra"));
             self.ferme_menu();
         }
+        self.volet = 0;
+        self.menu.zone = Some(Zone::Reseau);
+        for (v, n) in [(1u8, "wifi"), (2, "bt"), (1, "mdp")] {
+            self.volet = v;
+            if n == "mdp" { self.mdp = self.sf.lock().unwrap().reseaux.get(1).cloned().map(|r| (r, "azertyuiop".into())); }
+            self.souris = (self.menu.x + (200.0 * self.menu.ech) as i32, self.menu.y + (180.0 * self.menu.ech) as i32);
+            self.dessine_menu(true);
+            ecrit_image(self.menu.s.as_mut().unwrap(), &format!("{dossier}/menu_{n}.bgra"));
+        }
+        self.mdp_vu = true;
+        self.dessine_menu(true);
+        ecrit_image(self.menu.s.as_mut().unwrap(), &format!("{dossier}/menu_mdpvu.bgra"));
+        self.ferme_menu();
         self.survol = None;
+        self.ile_demo(dossier);
     }
 }
-fn ecrit_image(s: &mut Surface, f: &str) {
+pub fn ecrit_image(s: &mut Surface, f: &str) {
     let mut b = vec![];
     b.extend((s.w as u32).to_le_bytes()); b.extend((s.h as u32).to_le_bytes());
     b.extend_from_slice(s.pixels());
@@ -1655,7 +1919,7 @@ fn abrege_limite(n: &str) -> String {
 
 // ---- petits dessins ----
 /// Réglage à glisser : trait fin, qui s'épaissit et montre sa poignée quand on le vise.
-unsafe fn glissiere(g: &Gfx, r: R, v: f32, vise: bool, actif: bool) {
+pub unsafe fn glissiere(g: &Gfx, r: R, v: f32, vise: bool, actif: bool) {
     let e = if vise { 7.0 } else { 5.0 };
     let b = R::new(r.x, r.cy() - e / 2.0, r.w, e);
     let x = b.x + b.w * v.clamp(0.0, 1.0);
@@ -1670,7 +1934,35 @@ unsafe fn jauge(g: &Gfx, r: R, v: f32) {
     if v >= 90.0 { let q = R::new(r.x, r.y - 1.0, w, r.h + 2.0); g.rr(q, q.h / 2.0, bl(1.0)); } else if v > 0.5 { g.rr(R::new(r.x, r.y, w.max(r.h), r.h), r.h / 2.0, bl(0.88)); }
 }
 /// Cercle de progression, du haut dans le sens des aiguilles. Il s'épaissit à partir de 90 %.
-unsafe fn anneau(g: &Gfx, x: f32, y: f32, ray: f32, ep: f32, v: Option<f32>) {
+/// Œil ouvert : le mot de passe est visible. Barré : il est caché.
+unsafe fn oeil(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, ouvert: bool) {
+    // deux arcs d'un même cercle, l'un au-dessus, l'autre au-dessous
+    let (r, d) = (t * 0.56, t * 0.30);
+    g.arc(x, y + d, r, 212.0, 328.0, c, 1.5);
+    g.arc(x, y - d, r, 32.0, 148.0, c, 1.5);
+    g.rond(x, y, t * 0.14, c);
+    if !ouvert { g.trait_((x - t * 0.36, y + t * 0.36), (x + t * 0.36, y - t * 0.36), c, 1.5); }
+}
+unsafe fn chevron(g: &Gfx, x: f32, y: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) { let d = 3.4; g.poly(&[(x - d * 0.5, y - d), (x + d * 0.6, y), (x - d * 0.5, y + d)], false, c, 1.5); }
+/// Force du signal : point et trois arcs, éteints au-delà de la force reçue.
+unsafe fn ondes_wifi(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, signal: u32) {
+    g.rond(x, y - 1.0, 1.7, c);
+    for k in 0..3u32 { let mut c = c; if signal < [20, 45, 70][k as usize] { c.a *= 0.28; } g.arc(x, y - 1.0, t * (0.28 + k as f32 * 0.24), 225.0, 315.0, c, 1.8); }
+}
+unsafe fn appareil(g: &Gfx, k: sansfil::Genre, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    use sansfil::Genre::*;
+    let e = t * 0.10;
+    match k {
+        Casque => { g.arc(x, y + t * 0.02, t * 0.36, 180.0, 360.0, c, e); for s in [-1.0, 1.0] { g.rr(R::new(x + s * t * 0.36 - t * 0.10, y + t * 0.02, t * 0.20, t * 0.34), t * 0.08, c); } }
+        Clavier => { g.bord(R::new(x - t * 0.44, y - t * 0.26, t * 0.88, t * 0.52), t * 0.10, c, e); for i in 0..4 { g.rond(x + t * (i as f32 - 1.5) * 0.17, y - t * 0.07, t * 0.045, c); } g.trait_((x - t * 0.18, y + t * 0.11), (x + t * 0.18, y + t * 0.11), c, e * 0.9); }
+        Souris => { g.bord(R::new(x - t * 0.24, y - t * 0.40, t * 0.48, t * 0.80), t * 0.24, c, e); g.trait_((x, y - t * 0.22), (x, y - t * 0.08), c, e); }
+        Manette => { g.rr(R::new(x - t * 0.46, y - t * 0.24, t * 0.92, t * 0.50), t * 0.24, c); let mut n = c; let v = if c.r > 0.5 { 0.0 } else { 1.0 }; n.r = v; n.g = v; n.b = v; n.a = 0.85; g.trait_((x - t * 0.32, y), (x - t * 0.12, y), n, e * 0.9); g.trait_((x - t * 0.22, y - t * 0.10), (x - t * 0.22, y + t * 0.10), n, e * 0.9); g.rond(x + t * 0.16, y + t * 0.05, t * 0.055, n); g.rond(x + t * 0.30, y - t * 0.05, t * 0.055, n); }
+        Telephone => { g.bord(R::new(x - t * 0.24, y - t * 0.43, t * 0.48, t * 0.86), t * 0.10, c, e); g.trait_((x - t * 0.06, y + t * 0.29), (x + t * 0.06, y + t * 0.29), c, e); }
+        Ordi => { g.bord(R::new(x - t * 0.36, y - t * 0.32, t * 0.72, t * 0.48), t * 0.07, c, e); g.trait_((x - t * 0.46, y + t * 0.30), (x + t * 0.46, y + t * 0.30), c, e); }
+        Autre => { let (a, b) = (t * 0.20, t * 0.38); g.poly(&[(x - a, y - a), (x + a, y + a), (x, y + b), (x, y - b), (x + a, y - a), (x - a, y + a)], false, c, e * 0.9); }
+    }
+}
+pub unsafe fn anneau(g: &Gfx, x: f32, y: f32, ray: f32, ep: f32, v: Option<f32>) {
     g.cercle(x, y, ray, bl(0.16), ep);
     let p = v.unwrap_or(0.0).clamp(0.0, 100.0);
     let e = if p >= 90.0 { ep * 1.35 } else { ep };
@@ -1687,11 +1979,16 @@ unsafe fn loupe(g: &Gfx, x: f32, y: f32, t: f32, s: bool) {
     g.cercle(x - t * 0.09, y - t * 0.09, t * 0.36, c, t * 0.115);
     g.trait_((x + t * 0.19, y + t * 0.19), (x + t * 0.44, y + t * 0.44), c, t * 0.125);
 }
+pub unsafe fn presse_papiers(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+    g.bord(R::new(x - t * 0.36, y - t * 0.38, t * 0.72, t * 0.84), t * 0.13, c, t * 0.095);
+    g.rr(R::new(x - t * 0.19, y - t * 0.50, t * 0.38, t * 0.22), t * 0.07, c);
+    for (k, l) in [(0.02, 0.18), (0.22, 0.10)] { g.trait_((x - t * 0.18, y + t * k), (x + t * l, y + t * k), c, t * 0.085); }
+}
 unsafe fn note(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, joue: bool) {
     let l = if joue { [0.45, 0.95, 0.65, 0.35] } else { [0.18; 4] };
     for (i, h) in l.iter().enumerate() { let px = x + (i as f32 - 1.5) * t * 0.27; g.trait_((px, y - h * t / 2.0), (px, y + h * t / 2.0), c, t * 0.13); }
 }
-unsafe fn reseau(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, r: Reseau) {
+pub unsafe fn reseau(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, r: Reseau, force: Option<u8>) {
     let e = t * 0.095;
     if r == Reseau::Cable {
         g.bord(R::new(x - t * 0.45, y - t * 0.40, t * 0.90, t * 0.58), t * 0.10, c, e);
@@ -1703,10 +2000,11 @@ unsafe fn reseau(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::D
     g.rond(x, by, t * 0.08, c);
     let mut d = c;
     if r == Reseau::Aucun { d.a *= 0.35; }
-    for k in [0.27, 0.50, 0.73] { g.arc(x, by, t * k, -136.0, -44.0, d, e); }
+    // les arcs au-delà de la force reçue restent en retrait
+    for (i, k) in [0.27, 0.50, 0.73].into_iter().enumerate() { let mut q = d; if r == Reseau::Wifi && force.map(|f| i as u8 >= f).unwrap_or(false) { q.a *= 0.28; } g.arc(x, by, t * k, -136.0, -44.0, q, e); }
     if r == Reseau::Aucun { g.trait_((x - t * 0.38, y - t * 0.38), (x + t * 0.38, y + t * 0.38), c, e); }
 }
-unsafe fn batterie(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, p: u8, charge: bool) {
+pub unsafe fn batterie(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, p: u8, charge: bool) {
     let r = R::new(x - t * 0.5, y - t * 0.27, t * 0.9, t * 0.54);
     g.bord(r, t * 0.14, c, t * 0.075);
     g.rr(R::new(r.right() + t * 0.05, y - t * 0.10, t * 0.075, t * 0.20), t * 0.03, c);
@@ -1715,7 +2013,7 @@ unsafe fn batterie(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics:
     // en charge : un petit repère au-dessus, lisible même batterie pleine
     if charge { let (a, b) = (r.cx(), r.y - t * 0.16); g.poly(&[(a - t * 0.13, b), (a + t * 0.13, b), (a, b - t * 0.17)], true, c, 0.0); }
 }
-unsafe fn haut_parleur(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, s: Option<(f32, bool)>) {
+pub unsafe fn haut_parleur(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, s: Option<(f32, bool)>) {
     let x0 = x - t * 0.48;
     g.poly(&[(x0, y - t * 0.15), (x0 + t * 0.20, y - t * 0.15), (x0 + t * 0.46, y - t * 0.38), (x0 + t * 0.46, y + t * 0.38), (x0 + t * 0.20, y + t * 0.15), (x0, y + t * 0.15)], true, c, 0.0);
     let (v, m) = s.unwrap_or((0.0, true));

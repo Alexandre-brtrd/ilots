@@ -32,6 +32,13 @@ impl Audio {
             let _ = v.SetMute(false, std::ptr::null());
         }
     }
+    /// Micro par défaut : Some(true) s'il est coupé, None s'il n'y en a pas.
+    unsafe fn entree() -> Result<IAudioEndpointVolume> {
+        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        e.GetDefaultAudioEndpoint(eCapture, eCommunications)?.Activate(CLSCTX_ALL, None)
+    }
+    pub unsafe fn micro(&self) -> Option<bool> { Some(Self::entree().ok()?.GetMute().ok()?.as_bool()) }
+    pub unsafe fn micro_bascule(&self) { if let Ok(v) = Self::entree() { if let Ok(m) = v.GetMute() { let _ = v.SetMute(!m.as_bool(), std::ptr::null()); } } }
     pub unsafe fn muet(&self) {
         if let Some(v) = &self.vol { if let Ok(m) = v.GetMute() { let _ = v.SetMute(!m.as_bool(), std::ptr::null()); } }
     }
