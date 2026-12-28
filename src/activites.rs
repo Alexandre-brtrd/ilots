@@ -25,7 +25,7 @@ pub struct Son { pub niveau: f32, pub vol: f32, pub muet: bool, pub entendu: boo
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Telecharge { pub nom: String, pub octets: u64, pub debit: f64, famille: u8 }
 #[derive(Default)]
-pub struct Etat { sons: HashMap<String, Son>, micro: Vec<(String, i64)>, camera: Vec<(String, i64)>, tel: Vec<Telecharge> }
+pub struct Etat { sons: HashMap<String, Son>, mixeur: Vec<(String, Son)>, micro: Vec<(String, i64)>, camera: Vec<(String, i64)>, tel: Vec<Telecharge> }
 #[derive(Clone)]
 pub enum Act {
     /// Micro ou caméra utilisés, depuis cette date.
@@ -36,6 +36,8 @@ pub enum Act {
     Notif(Notif, usize),
     Son(Son),
 }
+/// Applis qui ont un son ouvert, pour le menu du volume.
+pub fn mixeur() -> Vec<(String, Son)> { etat().mixeur.clone() }
 pub enum Reglage { Volume(f32), Muet }
 
 static ETAT: OnceLock<Mutex<Etat>> = OnceLock::new();
@@ -51,29 +53,33 @@ pub fn regarde(on: bool) {
 }
 pub fn regle(cle: String, r: Reglage) {
     // l'affichage suit tout de suite, sans attendre Windows
-    if let Some(s) = etat().sons.get_mut(&cle) { match r { Reglage::Volume(v) => { s.vol = v; s.muet = false; } Reglage::Muet => s.muet = !s.muet } }
+    let mut e = etat();
+    let e = &mut *e;
+    for s in e.sons.get_mut(&cle).into_iter().chain(e.mixeur.iter_mut().filter(|m| m.0 == cle).map(|m| &mut m.1)) { match r { Reglage::Volume(v) => { s.vol = v; s.muet = false; } Reglage::Muet => s.muet = !s.muet } }
     ORDRES.lock().unwrap().push((cle, r));
     if let Some(f) = FIL.get() { f.unpark(); }
 }
 
 struct Session { cles: Vec<String>, c: IAudioSessionControl2, v: ISimpleAudioVolume, m: IAudioMeterInformation }
-pub fn demarre() {
-    let t = std::thread::spawn(|| unsafe {
+pub fn demarre(reveil: impl Fn() + Send + 'static) {
+    let t = std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut l: Vec<Session> = vec![];
         let mut entendus: HashMap<String, Instant> = HashMap::new();
         let mut poids: HashMap<std::path::PathBuf, (u64, Instant, f64)> = HashMap::new();
         let mut n = 0u32;
+        let mut procs: HashMap<u32, (u32, String)> = HashMap::new();
         loop {
-            if !actif() { l.clear(); entendus.clear(); poids.clear(); n = 0; { let mut e = etat(); e.sons.clear(); e.tel.clear(); } std::thread::park(); continue; }
+            if !actif() { l.clear(); entendus.clear(); poids.clear(); procs.clear(); n = 0; { let mut e = etat(); e.sons.clear(); e.mixeur.clear(); e.tel.clear(); } std::thread::park(); continue; }
             if n % 12 == 0 {
                 // le registre d'abord : c'est immédiat, et l'appel en cours est ce qui compte le plus
                 let (mi, ca) = (en_usage("microphone"), en_usage("webcam"));
                 { let mut e = etat(); e.micro = mi; e.camera = ca; }
-                l = sessions().unwrap_or_default();
+                l = sessions(&mut procs).unwrap_or_default();
             }
             if n % 6 == 0 { let t = telechargements(&mut poids); etat().tel = t; }
-            for (cle, r) in ORDRES.lock().unwrap().drain(..) {
+            let ordres = std::mem::take(&mut *ORDRES.lock().unwrap());
+            for (cle, r) in ordres {
                 let coupe = l.iter().filter(|s| s.cles.contains(&cle)).any(|s| s.v.GetMute().map(|m| m.as_bool()).unwrap_or(false));
                 for s in l.iter().filter(|s| s.cles.contains(&cle)) {
                     let _ = match r { Reglage::Volume(v) => s.v.SetMasterVolume(v.clamp(0.0, 1.0), std::ptr::null()).and_then(|_| s.v.SetMute(false, std::ptr::null())), Reglage::Muet => s.v.SetMute(!coupe, std::ptr::null()) };
@@ -90,7 +96,12 @@ pub fn demarre() {
                     q.entendu = q.muet || entendus.get(c).map(|t| t.elapsed().as_secs() < 4).unwrap_or(false);
                 }
             }
-            etat().sons = sons;
+            // un programme par ligne, dans un ordre qui ne bouge pas
+            let mut mix: Vec<(String, Son)> = l.iter().filter_map(|s| s.cles.iter().find(|c| s.cles.len() == 1 || !c.contains("webview") && !c.contains("helper")).or(s.cles.first())).filter_map(|c| sons.get(c).map(|s| (c.clone(), *s))).collect();
+            mix.sort_by(|a, b| a.0.cmp(&b.0)); mix.dedup_by(|a, b| a.0 == b.0); mix.truncate(6);
+            { let mut e = etat(); e.sons = sons; e.mixeur = mix; }
+            // le premier relevé s'affiche tout de suite, sans attendre le prochain rafraîchissement
+            if n == 1 { reveil(); }
             n += 1;
             std::thread::park_timeout(Duration::from_millis(80));
         }
@@ -98,17 +109,16 @@ pub fn demarre() {
     let _ = FIL.set(t.thread().clone());
 }
 /// Sons en cours, rattachés au programme et à ceux qui l'ont lancé : le son d'une page vient souvent d'un processus annexe.
-unsafe fn sessions() -> Result<Vec<Session>> {
+unsafe fn sessions(procs: &mut HashMap<u32, (u32, String)>) -> Result<Vec<Session>> {
     let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let g: IAudioSessionManager2 = e.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)?;
     let l = g.GetSessionEnumerator()?;
-    let mut procs: HashMap<u32, (u32, String)> = HashMap::new();
     let mut v = vec![];
     for i in 0..l.GetCount()? {
         let Ok(c) = l.GetSession(i).and_then(|c| c.cast::<IAudioSessionControl2>()) else { continue };
         let mut p = c.GetProcessId().unwrap_or(0);
         if p == 0 { continue; }
-        if procs.is_empty() { procs = processus(); }
+        if !procs.contains_key(&p) { *procs = processus(); }
         let mut cles: Vec<String> = vec![];
         for _ in 0..4 {
             let Some((parent, nom)) = procs.get(&p) else { break };
@@ -188,12 +198,14 @@ fn telechargements(poids: &mut HashMap<std::path::PathBuf, (u64, Instant, f64)>)
     o
 }
 /// « 37 % Extraction de photos.zip » : l'avancement écrit dans le titre, comme le font la copie de fichiers et 7-Zip.
-pub fn avancement(t: &str) -> Option<(f32, String)> {
+pub fn avancement(t: &str, exe: &str) -> Option<(f32, String)> {
     let i = t.find('%')?;
+    // « Budget 20 % » ou « 100% Orange Juice » ne sont pas des avancements : le nombre ouvre le titre, sauf chez ceux qu'on connaît
+    let connu = ["explorer", "7z", "winrar", "handbrake", "nanazip", "peazip", "bandizip", "setup", "install", "ffmpeg", "windowsterminal"].iter().any(|k| exe.contains(k));
     let av = t[..i].trim_end_matches([' ', '\u{a0}', '\u{202f}']);
     let d = av.rfind(|c: char| !(c.is_ascii_digit() || c == ',' || c == '.')).map(|k| k + av[k..].chars().next().unwrap().len_utf8()).unwrap_or(0);
     let v: f32 = av[d..].replace(',', ".").parse().ok()?;
-    if !(0.0..=100.0).contains(&v) { return None; }
+    if !(0.0..=100.0).contains(&v) || (!connu && (d > 1 || v >= 100.0)) { return None; }
     let reste = format!("{} {}", av[..d].trim(), t[i + 1..].trim());
     let reste = reste.trim_matches(|c: char| " -–—:|·()[]".contains(c)).to_string();
     let mut l = reste.chars();
@@ -233,7 +245,7 @@ impl Ui {
         let media = m.is_some();
         if let Some(m) = m { o.push(Act::Media(m)); }
         let fam = famille(&exe);
-        if fam == 0 { for x in a.fens.iter().filter(|x| f.map(|f| f.h == x.h).unwrap_or(true)) { if let Some((v, t)) = avancement(&x.titre) { o.push(Act::Avance(v, t)); break; } } }
+        if fam == 0 { for x in a.fens.iter().filter(|x| f.map(|f| f.h == x.h).unwrap_or(true)) { if let Some((v, t)) = avancement(&x.titre, &exe) { o.push(Act::Avance(v, t)); break; } } }
         else if chef {
             // deux navigateurs de la même famille : c'est le dernier utilisé qui télécharge
             let premier = self.ep.iter().chain(&self.ouv).filter(|x| !x.fens.is_empty() && Self::cle_son(x).map(|c| famille(&c) == fam).unwrap_or(false)).min_by_key(|x| x.fens.iter().map(|f| rang(f.h)).min());
@@ -320,7 +332,7 @@ impl Ui {
             }
             Act::Appel { micro, camera, depuis } => {
                 self.icone_act(a, r.x + 24.0, r.cy(), 17.0);
-                deux(self, x, r.right() - 74.0, if *micro && *camera { "Appel vidéo" } else if *micro { "Micro utilisé" } else { "Caméra utilisée" }, "En direct");
+                deux(self, x, r.right() - 74.0, if *micro && *camera { "Appel vidéo" } else if *micro { "Micro utilisé" } else { "Caméra utilisée" }, &appli.nom);
                 self.g.rond(r.right() - 16.0, r.cy(), 3.5, D2D1_ROUGE);
                 self.g.txt(&chrono((epoch() - depuis).max(0) as f64), R::new(r.right() - 84.0, r.y, 60.0, r.h), 13.0, 600, Al::D, bl(0.95));
             }
@@ -407,13 +419,14 @@ pub fn impose(son: &str, appel: &str, tel: u8) {
     ESSAI.store(true, SeqCst);
     let mut e = etat();
     e.sons.insert(son.into(), Son { niveau: 0.35, vol: 0.7, muet: false, entendu: true });
+    e.mixeur = vec![(son.into(), Son { niveau: 0.35, vol: 0.7, muet: false, entendu: true }), ("spotify".into(), Son { niveau: 0.2, vol: 0.45, muet: false, entendu: true })];
     e.micro = vec![(appel.into(), epoch() - 754)];
     e.camera = e.micro.clone();
     e.tel = vec![Telecharge { nom: "ubuntu-26.04-desktop.iso".into(), octets: 2_340_000_000, debit: 24.3e6, famille: tel }];
 }
 #[cfg(test)]
 mod tests { #[test] fn titres() {
-    assert_eq!(super::avancement("45% terminé"), Some((45.0, "Terminé".into())));
-    assert_eq!(super::avancement("Extraction 7,5 % - a.zip"), Some((7.5, "Extraction - a.zip".into())));
-    assert_eq!(super::avancement("Notes"), None); assert_eq!(super::avancement("Promo % folle"), None); assert_eq!(super::avancement("150 %"), None);
+    assert_eq!(super::avancement("45% terminé", "x"), Some((45.0, "Terminé".into())));
+    assert_eq!(super::avancement("Extraction 7,5 % - a.zip", "7zg"), Some((7.5, "Extraction - a.zip".into())));
+    assert_eq!(super::avancement("Budget 20 %", "excel"), None); assert_eq!(super::avancement("100% Orange Juice", "x"), None); assert_eq!(super::avancement("Promo % folle", "7z"), None);
 } }

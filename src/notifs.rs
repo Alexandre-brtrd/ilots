@@ -35,8 +35,15 @@ pub fn demarre(reveil: impl Fn() + Send + 'static) -> (Partage, Sender<Ordre>) {
         unsafe { let _ = windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED); }
         let refuse = |m: String| { journal(&format!("notifications illisibles : {m}")); q.lock().unwrap().refus = true; reveil(); };
         let e = match UserNotificationListener::Current() { Ok(e) => e, Err(x) => return refuse(format!("{x:?}")) };
-        let a = e.RequestAccessAsync().and_then(|a| a.join());
-        if !matches!(a, Ok(UserNotificationListenerAccessStatus::Allowed)) { return refuse(format!("{a:?}")); }
+        let mut dit = false;
+        loop {
+            let a = e.RequestAccessAsync().and_then(|a| a.join());
+            if matches!(a, Ok(UserNotificationListenerAccessStatus::Allowed)) { break; }
+            // l'accès peut être donné plus tard dans les réglages de Windows
+            if !dit { dit = true; refuse(format!("{a:?}")); }
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        if dit { q.lock().unwrap().refus = false; reveil(); }
         let mut logos: HashMap<String, Option<(u64, Arc<Img>)>> = HashMap::new();
         let mut signale = false;
         loop {
@@ -46,7 +53,7 @@ pub fn demarre(reveil: impl Fn() + Send + 'static) -> (Partage, Sender<Ordre>) {
                     Err(x) => if !signale { signale = true; refuse(format!("{x:?}")); }
                 }
             }
-            match rx.recv_timeout(Duration::from_millis(1500)) {
+            match rx.recv_timeout(Duration::from_millis(if crate::util::sur_pile() { 3000 } else { 1500 })) {
                 Ok(Ordre::Efface(i)) => if let Err(x) = e.RemoveNotification(i) { journal(&format!("notification non retirée : {x:?}")); },
                 // la demande groupée n'agit pas toujours : une par une, puis appli par appli pour ce qui résiste
                 Ok(Ordre::Vide(l)) => {

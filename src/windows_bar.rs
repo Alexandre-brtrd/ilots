@@ -71,11 +71,11 @@ pub unsafe fn recache() {
     }
 }
 /// Sans effet si la barre de Windows n'a pas été masquée par nous.
-pub unsafe fn rend() {
+pub unsafe fn rend(attendre: bool) {
     let Ok(s) = std::fs::read_to_string(temoin()) else { return };
     // Explorer peut être en train de redémarrer : on l'attend un peu
     let mut h = vraie_barre();
-    for _ in 0..40 { if h.is_some() { break; } std::thread::sleep(std::time::Duration::from_millis(250)); h = vraie_barre(); }
+    for _ in 0..if attendre { 40 } else { 0 } { if h.is_some() { break; } std::thread::sleep(std::time::Duration::from_millis(250)); h = vraie_barre(); }
     let Some(h) = h else { journal("barre Windows absente, rien à rendre"); return };
     fixe_etat(h, s.trim().parse().unwrap_or(0));
     let _ = ShowWindow(h, SW_SHOWNA);
@@ -83,6 +83,18 @@ pub unsafe fn rend() {
     let _ = std::fs::remove_file(temoin());
 }
 
+/// Après un plantage, Îlots revient tout seul : deux fois au plus en dix minutes.
+fn relance() {
+    let p = crate::config::dossier().join("relances.txt");
+    let ici = crate::util::epoch();
+    let mut l: Vec<i64> = std::fs::read_to_string(&p).unwrap_or_default().lines().filter_map(|x| x.parse().ok()).filter(|t| ici - t < 600).collect();
+    if l.len() >= 2 { journal("trop de plantages rapprochés : Îlots ne se relance pas"); return; }
+    l.push(ici);
+    let _ = std::fs::write(&p, l.iter().map(|t| t.to_string()).collect::<Vec<_>>().join("\n"));
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    journal("Îlots se relance");
+    if let Ok(e) = std::env::current_exe() { let _ = std::process::Command::new(e).spawn(); }
+}
 /// Lance le gardien et rend sa poignée.
 pub unsafe fn lance_gardien() -> Option<HANDLE> {
     let exe = std::env::current_exe().ok()?;
@@ -95,7 +107,7 @@ pub unsafe fn lance_gardien() -> Option<HANDLE> {
 }
 /// Boucle du gardien : un second processus, minuscule, qui ne fait qu'attendre.
 pub unsafe fn gardien(pid: u32) {
-    let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) else { rend(); return };
+    let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) else { rend(true); return };
     let mut bloque = 0;
     loop {
         if WaitForSingleObject(p, 2000) == WAIT_OBJECT_0 { break; }
@@ -111,6 +123,8 @@ pub unsafe fn gardien(pid: u32) {
             }
         }
     }
-    if temoin().exists() { journal("la barre s'est arrêtée sans prévenir : retour de la barre Windows"); }
-    rend();
+    let plante = temoin().exists();
+    if plante { journal("la barre s'est arrêtée sans prévenir : retour de la barre Windows"); }
+    rend(true);
+    if plante && std::env::var_os("ILOTS_DOSSIER").is_none() { relance(); }
 }

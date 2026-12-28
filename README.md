@@ -12,7 +12,7 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 - Disparaît pendant les jeux en plein écran
 - La barre de Windows revient si Îlots s'arrête ou plante
 
-> Version 0.12.0, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
+> Version 0.13.0, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
 
 ## Utilisation
 - Lancer `ilots.exe` : « Oui » installe, « Non » fait un simple essai.
@@ -105,3 +105,13 @@ Avec Rust installé : `cargo build --release`. Les versions sont produites pour 
 
 ## Composants tiers
 Voir [LICENCES-TIERS.md](LICENCES-TIERS.md).
+
+## Réglages, clavier et reprise
+- Clic droit sur l'heure, « Réglages… » : interrupteurs et curseurs, appliqués tout de suite. Le fichier `config.json` reste accessible depuis cette page.
+- Win+T : parcourir la barre avec les flèches, Entrée pour ouvrir, Échap pour sortir.
+- Alt+Tab : Suppr ou clic du milieu ferme la fenêtre choisie sans quitter le panneau.
+- Menu du son : un volume par appli.
+- Galerie des fonds : filtres par genre, et recherche en tapant directement.
+- Si les effets d'animation sont coupés dans Windows, Îlots se place d'un coup.
+- Après un plantage, Îlots se relance (deux fois au plus en dix minutes). Le minuteur reprend où il en était.
+- Session verrouillée ou écran éteint : les relevés et les fonds s'arrêtent.

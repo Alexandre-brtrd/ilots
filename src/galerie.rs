@@ -25,8 +25,9 @@ const HAUT: f32 = 64.0;
 const BAS: f32 = 566.0;
 #[derive(Clone, PartialEq, Debug)]
 enum Q { Ferme, Reduit, Allume, Ajoute, Prend(String), Retire(String), Effet(u8), Cadre(&'static str), Teinte(usize), Curseur(u8), Images(u32), Agrandie(bool), Batterie(u8), Rotation(u32), Ecran(Option<String>), Defaut, Souris(bool),
-    Onglet(u8), Trouve(Box<Item>), Source(Source), Cherche, Suite, Champ, Site(&'static str), Relit, Garde(String), Ignore(String), AsciiS(u32) }
-struct Galerie { h: HWND, g: Gfx, s: Option<Surface>, ech: f32, x: i32, y: i32, defile: f32, souris: (f32, f32), z: Vec<(R, Q)>, tire: Option<(u8, R)>, vig: HashMap<String, Option<Img>>, ecran: Option<String>, essayees: Vec<String>, dehors: bool, onglet: u8 }
+    Onglet(u8), Trouve(Box<Item>), Source(Source), Cherche, Suite, Champ, Site(&'static str), Relit, Garde(String), Ignore(String), AsciiS(u32), Genre(u8) }
+struct Galerie { h: HWND, g: Gfx, s: Option<Surface>, ech: f32, x: i32, y: i32, defile: f32, souris: (f32, f32), z: Vec<(R, Q)>, tire: Option<(u8, R)>, vig: HashMap<String, Option<Img>>, ecran: Option<String>, essayees: Vec<String>, dehors: bool, onglet: u8, /// Ma galerie : genre montré (0 tout), et texte cherché.
+    genre: u8, texte: String }
 thread_local! { static GA: RefCell<Option<Galerie>> = const { RefCell::new(None) }; }
 fn avec<T>(f: impl FnOnce(&mut Galerie) -> T) -> Option<T> { GA.with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f))) }
 
@@ -36,8 +37,13 @@ fn cat() -> &'static catalogue::Partage { &CAT.get_or_init(|| { let (p, t) = cat
 fn commande(o: Ordre) { cat(); if let Some(c) = CAT.get() { let _ = c.1.lock().unwrap().send(o); } }
 pub fn finis() -> Vec<(String, String, String, Option<Img>)> { CAT.get().map(|c| std::mem::take(&mut c.0.lock().unwrap().finis)).unwrap_or_default() }
 pub fn ouverte() -> bool { GA.with(|g| g.try_borrow().map(|g| g.is_some()).unwrap_or(true)) }
+unsafe fn devant(h: HWND) {
+    if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h { return; }
+    // Windows refuse parfois : elle passe au moins par-dessus les autres
+    for z in [HWND_TOPMOST, HWND_NOTOPMOST] { let _ = SetWindowPos(h, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW); }
+}
 pub unsafe fn ouvre() {
-    if let Some(h) = avec(|g| g.h) { let _ = ShowWindow(h, SW_RESTORE); let _ = SetForegroundWindow(h); return; }
+    if let Some(h) = avec(|g| g.h) { let _ = ShowWindow(h, SW_RESTORE); devant(h); return; }
     cat();
     catalogue::VEILLE.store(true, std::sync::atomic::Ordering::Relaxed);
     let Ok(g) = Gfx::new(&config::lit().0.police) else { return };
@@ -54,10 +60,10 @@ pub unsafe fn ouvre() {
     let ech = (dx as f32 / 96.0).min((r.bottom - r.top) as f32 / (H + 2.0 * O)).min((r.right - r.left) as f32 / (L + 2.0 * O));
     let (w, k) = (((L + 2.0 * O) * ech) as i32, ((H + 2.0 * O) * ech) as i32);
     let s = Surface::new(h, w, k);
-    GA.with(|x| *x.borrow_mut() = Some(Galerie { h, g, s: Some(s), ech, x: r.left + (r.right - r.left - w) / 2, y: r.top + (r.bottom - r.top - k) / 2, defile: 0.0, souris: (-1.0, -1.0), z: vec![], tire: None, vig: HashMap::new(), ecran: None, essayees: vec![], dehors: true, onglet: 0 }));
+    GA.with(|x| *x.borrow_mut() = Some(Galerie { h, g, s: Some(s), ech, x: r.left + (r.right - r.left - w) / 2, y: r.top + (r.bottom - r.top - k) / 2, defile: 0.0, souris: (-1.0, -1.0), z: vec![], tire: None, vig: HashMap::new(), ecran: None, essayees: vec![], dehors: true, onglet: 0, genre: 0, texte: String::new() }));
     rafraichit();
     let _ = ShowWindow(h, SW_SHOW);
-    let _ = SetForegroundWindow(h);
+    devant(h);
 }
 pub unsafe fn rafraichit() { atelier(|a| avec(|g| g.dessine(a))); }
 /// Une vignette à la fois, entre deux images du fond.
@@ -144,15 +150,25 @@ impl Galerie {
         self.s = Some(s);
     }
     unsafe fn grille(&mut self, r: R, a: &Atelier) {
-        let n = a.b.liste.len() + 1;
+        // filtres, et recherche en tapant directement
+        let genre = |f: &Fond| if f.ascii().is_some() { 1 } else if f.scene().is_some() { 2 } else if VIDEOS.contains(&f.chemin.rsplit('.').next().unwrap_or("").to_lowercase().as_str()) { 3 } else { 4 };
+        for (k, t) in ["Tout", "ASCII", "Réactifs", "Vidéos", "Images"].into_iter().enumerate() { self.puce(R::new(r.x + 24.0 + k as f32 * 78.0, r.y + HAUT + 2.0, 72.0, 27.0), t, self.genre == k as u8, Q::Genre(k as u8)); }
+        let c = R::new(r.x + 24.0 + 5.0 * 78.0 + 6.0, r.y + HAUT + 2.0, 676.0 - 5.0 * 78.0 - 22.0, 27.0);
+        self.g.rr(c, 13.5, bl(if self.texte.is_empty() { 0.05 } else { 0.14 }));
+        let t = if self.texte.is_empty() { "Tape pour chercher".to_string() } else { self.texte.clone() };
+        self.g.txt(&t, R::new(c.x + 13.0, c.y, c.w - 24.0, c.h), 11.5, 500, Al::G, bl(if self.texte.is_empty() { 0.4 } else { 0.95 }));
+        let cherche = sans_accent(&self.texte);
+        let vus: Vec<usize> = a.b.liste.iter().enumerate().filter(|(_, f)| (self.genre == 0 || genre(f) == self.genre) && (cherche.is_empty() || sans_accent(&f.nom).contains(&cherche))).map(|x| x.0).collect();
+        const FILTRE: f32 = 36.0;
+        let n = vus.len() + 1;
         let lignes = n.div_ceil(COL) as f32;
-        let place = BAS - HAUT - 8.0;
+        let place = BAS - HAUT - 8.0 - FILTRE;
         self.defile = self.defile.clamp(0.0, (lignes * PAS - place).max(0.0));
-        let vue = R::new(r.x + 20.0, r.y + HAUT, 676.0, place);
+        let vue = R::new(r.x + 20.0, r.y + HAUT + FILTRE, 676.0, place);
         self.g.rogne(vue);
         let choix = match &self.ecran { Some(e) => a.chemin_pour(e), None => a.b.choix.clone() };
         for k in 0..n {
-            let c = R::new(r.x + 24.0 + (k % COL) as f32 * (CASE.0 + 11.0), r.y + HAUT + 3.0 + (k / COL) as f32 * PAS - self.defile, CASE.0, CASE.1);
+            let c = R::new(r.x + 24.0 + (k % COL) as f32 * (CASE.0 + 11.0), r.y + HAUT + FILTRE + 3.0 + (k / COL) as f32 * PAS - self.defile, CASE.0, CASE.1);
             if c.bottom() + 30.0 < vue.y || c.y > vue.bottom() { continue; }
             // la partie visible seule répond à la souris
             let (y0, y1) = (c.y.max(vue.y), (c.bottom() + 26.0).min(vue.bottom()));
@@ -168,7 +184,7 @@ impl Galerie {
                 self.z.push((zone, Q::Ajoute));
                 continue;
             }
-            let f = &a.b.liste[k - 1];
+            let f = &a.b.liste[vus[k - 1]];
             let v = self.vig.entry(f.chemin.clone()).or_insert_with(|| vignette(&f.chemin).map(|i| arrondie(i, 20.0)));
             match v { Some(i) => { let c0 = graine_px(f.chemin.as_bytes()) ^ 0x51; self.g.image(c0, i, c, if f.erreur.is_empty() { 1.0 } else { 0.35 }); } None => self.g.rr(c, 13.0, bl(0.07)) }
             let on = f.chemin == choix;
@@ -228,7 +244,7 @@ impl Galerie {
             let i = &l[k];
             let v = { let e = cat().lock().unwrap(); e.vig.get(&i.id).cloned() };
             let cle = graine_px(i.id.as_bytes()) ^ 0xA7;
-            match v { Some(v) => { let v = arrondie(v, 20.0); self.g.image(cle, &v, c, 1.0); } None => self.g.rr(c, 13.0, bl(0.07)) }
+            match v { Some(v) => self.g.image_ou(cle, || arrondie(v, 20.0), c, 1.0), None => self.g.rr(c, 13.0, bl(0.07)) }
             // déjà dans la galerie, ou en train d'arriver
             let pris = a.b.liste.iter().any(|f| f.chemin == i.fichier || (!i.credit.is_empty() && f.credit == i.credit && f.nom == i.titre));
             if let Some(p) = cours.get(&i.id) {
@@ -359,6 +375,7 @@ unsafe fn agit(q: Q) {
         Q::Reduit => { if let Some(h) = avec(|g| g.h) { let _ = ShowWindow(h, SW_MINIMIZE); } return; }
         Q::Allume => { if let Some(on) = atelier(|a| { let v = !a.actif; a.active(v); v }) { previent(on); } }
         Q::Ajoute => { parcourt(); return; }
+        Q::Genre(n) => { avec(|g| { g.genre = n; g.defile = 0.0; }); rafraichit(); return; }
         Q::Onglet(n) => {
             avec(|g| { g.onglet = n; g.defile = 0.0; });
             if n == 1 { commande(Ordre::Workshop); }
@@ -449,6 +466,9 @@ pub unsafe extern "system" fn p_galerie(h: HWND, m: u32, w: WPARAM, l: LPARAM) -
             match q { Some((_, q)) => agit(q), None => { atelier(|a| a.b.ecrit()); rafraichit(); } }
         }
         WM_MOUSEWHEEL => { avec(|g| g.defile -= (w.0 >> 16) as i16 as f32 / 120.0 * 78.0); rafraichit(); }
+        WM_CHAR if avec(|g| g.onglet == 0).unwrap_or(false) => {
+            if let Some(c) = char::from_u32(w.0 as u32) { avec(|g| { if c == '\u{8}' { g.texte.pop(); } else if !c.is_control() && g.texte.chars().count() < 40 { g.texte.push(c); } g.defile = 0.0; }); rafraichit(); }
+        }
         WM_CHAR if avec(|g| g.onglet == 2).unwrap_or(false) => {
             if let Some(c) = char::from_u32(w.0 as u32) {
                 if c == '\r' { agit(Q::Cherche); } else {

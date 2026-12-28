@@ -74,3 +74,15 @@ pub fn sans_accent(s: &str) -> String {
 
 /// Empreinte d'une image, pour la reconnaître dans le cache.
 pub fn graine_px(px: &[u8]) -> u64 { px.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
+
+/// Le bouton principal de la souris, même pour un gaucher qui a inversé les boutons.
+pub fn clic_gauche() -> i32 { if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { 2 } else { 1 } }
+static ANIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// « Effets d'animation » de Windows : s'ils sont coupés, tout se place d'un coup.
+pub fn anime() -> bool { ANIME.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn lit_anime() {
+    let mut b = windows::core::BOOL(1);
+    if unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut b as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok() { ANIME.store(b.as_bool(), std::sync::atomic::Ordering::Relaxed); }
+}
+/// Portable débranché.
+pub fn sur_pile() -> bool { let mut s = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default(); unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut s).is_ok() && s.ACLineStatus == 0 } }

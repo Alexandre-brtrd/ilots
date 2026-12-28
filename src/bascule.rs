@@ -39,7 +39,7 @@ impl Alt {
     pub fn contient(&self, h: HWND) -> bool { h == self.hwnd || h == self.cadre || h == self.vign }
 }
 
-static METRO: Metronome = Metronome::new(WM_ALT_TIC);
+pub static METRO: Metronome = Metronome::new(WM_ALT_TIC);
 fn doux(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 fn entre(a: R, b: R, t: f32) -> R { let m = |x: f32, y: f32| x + (y - x) * t; R::new(m(a.x, b.x), m(a.y, b.y), m(a.w, b.w), m(a.h, b.h)) }
 unsafe fn regle(t: isize, rc: Option<RECT>, op: u8) {
@@ -79,7 +79,8 @@ impl Ui {
         l.retain(|f| !self.fermees.contains_key(&f.h));
         // les dernières utilisées d'abord ; à défaut, l'ordre de la pile
         let rang = |h: isize| self.mru.iter().position(|x| *x == h).unwrap_or(usize::MAX);
-        l.sort_by_key(|f| rang(f.h));
+        let pile = toutes();
+        l.sort_by_cached_key(|f| (rang(f.h), pile.iter().position(|x| x.0 as isize == f.h)));
         l.truncate(24);
         let n = l.len();
         if n == 0 { return; }
@@ -259,14 +260,15 @@ impl Ui {
         let a = &mut self.alt;
         match a.phase {
             Phase::Ouvert => {
-                let e = doux(a.debut.elapsed().as_secs_f32() / 0.15);
+                let vite = if crate::util::anime() { 1.0 } else { 1000.0 };
+                let e = doux(vite * a.debut.elapsed().as_secs_f32().max(0.0001) / 0.15);
                 let dy = ((1.0 - e) * 14.0 * a.ech).round() as i32;
                 if !a.entre {
                     if let Some(s) = &a.s { s.montre(a.x, a.y + dy, (e * 255.0) as u8); }
                     let _ = SetWindowPos(a.vign, None, a.ox, a.oy + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                     a.entre = e >= 1.0;
                 }
-                let m = doux(a.mouv.elapsed().as_secs_f32() / 0.14);
+                let m = doux(vite * a.mouv.elapsed().as_secs_f32().max(0.0002) / 0.14);
                 let c = a.l[a.sel].r;
                 a.pos = (a.de.0 + (c.x - a.de.0) * m, a.de.1 + (c.y - a.de.1) * m);
                 if let Some(s) = &a.sc { s.montre(a.x + (a.pos.0 * a.ech).round() as i32, a.y + dy + (a.pos.1 * a.ech).round() as i32, (e * 255.0) as u8); }
@@ -306,7 +308,7 @@ impl Ui {
         let (h, t, v) = (hw(c.f.h), c.t, c.v);
         let sel = a.sel;
         let mut r = RECT::default();
-        let vole = ouvert && t != 0 && a.entre && GetForegroundWindow() != h && !IsIconic(h).as_bool()
+        let vole = ouvert && crate::util::anime() && t != 0 && a.entre && GetForegroundWindow() != h && !IsIconic(h).as_bool()
             && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, 16).is_ok() && r.right - r.left > 40;
         if !vole { self.alt_ferme(); return Some(h); }
         for (i, c) in a.l.iter_mut().enumerate() { if i != sel && c.t != 0 { let _ = DwmUnregisterThumbnail(c.t); c.t = 0; } }
@@ -322,6 +324,21 @@ impl Ui {
         let _ = KillTimer(Some(a.hwnd), T_GARDE);
         METRO.lance(a.hwnd);
         Some(h)
+    }
+    /// Suppr, ou clic du milieu : la fenêtre choisie se ferme, le panneau reste. Rend la fenêtre à fermer.
+    pub unsafe fn alt_retire(&mut self) -> Option<isize> {
+        let a = &mut self.alt;
+        if a.phase != Phase::Ouvert || a.sel >= a.l.len() { return None; }
+        let c = a.l.remove(a.sel);
+        if c.t != 0 { let _ = DwmUnregisterThumbnail(c.t); }
+        for c in &mut a.l { if c.t != 0 { let _ = DwmUnregisterThumbnail(c.t); c.t = 0; } }
+        if a.l.is_empty() { self.alt_ferme(); return Some(c.f.h); }
+        a.sel = a.sel.min(a.l.len() - 1);
+        a.phase = Phase::Attente;
+        self.alt_montre();
+        // le panneau est déjà là : il change de taille sans refaire son entrée
+        self.alt.debut = Instant::now() - std::time::Duration::from_secs(1);
+        Some(c.f.h)
     }
     pub unsafe fn alt_demo(&mut self, f: &str) {
         let l: Vec<(Appli, Fen)> = self.ep.iter().chain(&self.ouv).flat_map(|a| a.fens.iter().map(move |f| (a.clone(), f.clone()))).collect();
@@ -345,6 +362,8 @@ impl Ui {
         for h in [a.vign, a.cadre, a.hwnd] { let _ = ShowWindow(h, SW_HIDE); }
         for c in a.l.drain(..) { if c.t != 0 { let _ = DwmUnregisterThumbnail(c.t); } }
         a.s = None; a.sc = None; // rend la mémoire
+        self.g.allege();
+        let a = &mut self.alt;
         let _ = SetWindowPos(a.vign, None, 0, 0, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }

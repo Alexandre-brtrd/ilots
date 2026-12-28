@@ -16,7 +16,8 @@ pub struct Trouvaille { pub genre: Genre, pub ep: Epingle, pub detail: String }
 
 struct Entree { parent: u32, nom: Box<str>, norme: Box<str>, date: u64, dossier: bool }
 #[derive(Default)]
-pub struct Index { dossiers: Vec<String>, l: Vec<Entree>, pub fini: bool }
+pub struct Index { dossiers: Vec<String>, l: Vec<Entree>, pub fini: bool, /// Dernière recherche : texte, taille de l'index à ce moment, et noms retenus.
+    avant: (String, usize, Vec<u32>) }
 pub type Partage = Arc<Mutex<Index>>;
 /// Numéro du relevé en cours : en lancer un autre, ou fermer, arrête le précédent.
 static TOUR: AtomicU32 = AtomicU32::new(0);
@@ -26,11 +27,13 @@ const MAX: usize = 300_000;
 fn ignore(n: &str) -> bool {
     n.starts_with('.') || n.starts_with('$') || matches!(n, "appdata" | "node_modules" | "target" | "__pycache__" | "venv" | "env" | "site-packages" | "anaconda3" | "miniconda3" | "application data" | "local settings" | "intelgraphicsprofiles")
 }
-pub fn oublie(p: &Partage) { TOUR.fetch_add(1, Relaxed); *p.lock().unwrap() = Index::default(); }
+/// Rendre trois cent mille noms à Windows prend du temps : un fil s'en charge.
+fn vide(p: &Partage) { let v = std::mem::take(&mut *p.lock().unwrap()); if v.l.len() > 2000 { std::thread::spawn(move || drop(v)); } }
+pub fn oublie(p: &Partage) { TOUR.fetch_add(1, Relaxed); vide(p); }
 /// Relève les noms sous le dossier personnel, des plus proches aux plus profonds.
 pub fn releve(p: &Partage, reveil: impl Fn() + Send + 'static) {
     let tour = TOUR.fetch_add(1, Relaxed) + 1;
-    *p.lock().unwrap() = Index::default();
+    vide(p);
     let p = p.clone();
     std::thread::spawn(move || {
         let Some(maison) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return };
@@ -89,9 +92,18 @@ pub fn trouve(texte: &str, applis: &[Epingle], idx: &Partage, place: usize) -> V
         Some((q, nom.len(), Trouvaille { genre: Genre::Reglage, ep: Epingle { nom: n.to_string(), chemin: if c.contains('.') || c.contains(':') { c.to_string() } else { format!("ms-settings:{c}") }, ..Default::default() }, detail: "Paramètres Windows".into() }))
     }).collect();
     r.sort_by_key(|x| (x.0, x.1));
-    let i = idx.lock().unwrap();
+    let mut i = idx.lock().unwrap();
+    let i = &mut *i;
     // une seule lettre donnerait des milliers de fichiers au hasard
-    let mut d: Vec<(u8, u64, usize)> = if f.chars().count() < 2 { vec![] } else { i.l.iter().enumerate().filter_map(|(n, e)| Some((rang(&e.norme, &f)?, u64::MAX - e.date, n))).collect() };
+    let mut d: Vec<(u8, u64, usize)> = if f.chars().count() < 2 { vec![] } else { 
+        let total = i.l.len();
+        // une lettre de plus : seuls les noms déjà retenus peuvent convenir, et ceux arrivés depuis
+        let suite = !i.avant.0.is_empty() && f.starts_with(&i.avant.0) && i.avant.1 <= total;
+        let essai = |n: usize| { let e = &i.l[n]; Some((rang(&e.norme, &f)?, u64::MAX - e.date, n)) };
+        let v: Vec<_> = if suite { i.avant.2.iter().map(|n| *n as usize).chain(i.avant.1..total).filter_map(essai).collect() } else { (0..total).filter_map(essai).collect() };
+        i.avant = (f.clone(), total, v.iter().map(|x| x.2 as u32).collect());
+        v
+    };
     let n = 6.min(d.len());
     if n > 0 && n < d.len() { d.select_nth_unstable(n); }
     d.truncate(n);
@@ -103,7 +115,6 @@ pub fn trouve(texte: &str, applis: &[Epingle], idx: &Partage, place: usize) -> V
         let court = p.strip_prefix(&maison).map(|x| x.trim_start_matches('\\').replace('\\', " › ")).filter(|x| !x.is_empty()).unwrap_or("Dossier personnel".into());
         (q, 0, Trouvaille { genre: if e.dossier { Genre::Dossier } else { Genre::Fichier }, ep: Epingle { nom: e.nom.to_string(), chemin: format!("{}\\{}", p.trim_end_matches('\\'), e.nom), ..Default::default() }, detail: court })
     }).collect();
-    drop(i);
     a.truncate(4); r.truncate(3);
     let mut g: Vec<_> = [a, r, d].into_iter().filter(|g| !g.is_empty()).collect();
     g.sort_by_key(|g| g[0].0);

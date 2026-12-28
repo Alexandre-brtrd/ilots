@@ -82,7 +82,7 @@ fn releve_claude() {
     let Ok(mut e) = r else { return };
     let t = Instant::now();
     loop {
-        match e.try_wait() { Ok(None) if t.elapsed().as_secs() < 60 => std::thread::sleep(Duration::from_millis(200)), Ok(None) => { let _ = e.kill(); return; } _ => break }
+        match e.try_wait() { Ok(None) if t.elapsed().as_secs() < 60 => std::thread::sleep(Duration::from_millis(200)), Ok(None) => { arbre_tue(e.id()); let _ = e.kill(); let _ = e.wait(); return; } _ => break }
     }
     let Ok(o) = e.wait_with_output() else { return };
     let txt = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
@@ -147,10 +147,10 @@ pub fn demarre(pause: Arc<crate::perf::Reglages>, minutes: u64, reveil: impl Fn(
     let q = p.clone();
     if minutes > 0 {
         let pa = pause.clone();
-        std::thread::spawn(move || loop {
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(45)); loop {
             if !pa.pause.load(Relaxed) { releve_claude(); }
             std::thread::sleep(Duration::from_secs(minutes.max(5) * 60));
-        });
+        } });
     }
     std::thread::spawn(move || {
         let mut cmds: HashMap<String, (Instant, Value, i64)> = HashMap::new();
@@ -223,6 +223,8 @@ fn tout(d: &Path, cmds: &mut HashMap<String, (Instant, Value, i64)>, hist: &mut 
     l.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.nom.cmp(&b.1.nom)));
     l.into_iter().map(|x| x.1).collect()
 }
+/// Arrête un programme et tout ce qu'il a lancé.
+fn arbre_tue(pid: u32) { let _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }
 fn execute(c: &[String]) -> Option<Value> {
     let mut e = std::process::Command::new(etend(&c[0])).args(c[1..].iter().map(|a| etend(a)))
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
@@ -232,7 +234,7 @@ fn execute(c: &[String]) -> Option<Value> {
     let f2 = fini.clone();
     let lect = std::thread::spawn(move || { let mut s = String::new(); let _ = so.read_to_string(&mut s); f2.store(true, Relaxed); s });
     let t = Instant::now();
-    while !fini.load(Relaxed) { if t.elapsed().as_secs() > 20 { let _ = e.kill(); break; } std::thread::sleep(Duration::from_millis(50)); }
+    while !fini.load(Relaxed) { if t.elapsed().as_secs() > 20 { arbre_tue(e.id()); let _ = e.kill(); let _ = e.wait(); return None; } std::thread::sleep(Duration::from_millis(50)); }
     let _ = e.wait();
     json_txt(&lect.join().ok()?)
 }

@@ -74,6 +74,21 @@ pub unsafe fn liste(choix: &BTreeMap<String, bool>) -> Vec<Ligne> {
     v
 }
 
+/// Travail fait en arrière-plan : la barre ne se fige pas pendant la lecture des programmes.
+pub enum Rendu { Liste(Vec<Ligne>), Bilan(Vec<Ligne>, usize, u64, usize) }
+static RENDU: std::sync::Mutex<Option<Rendu>> = std::sync::Mutex::new(None);
+pub fn rendu() -> Option<Rendu> { RENDU.lock().unwrap().take() }
+fn au_fond(f: impl FnOnce() -> Rendu + Send + 'static, fini: impl Fn() + Send + 'static) {
+    std::thread::spawn(move || {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let r = f();
+        *RENDU.lock().unwrap() = Some(r);
+        fini();
+    });
+}
+pub fn demande_liste(choix: BTreeMap<String, bool>, fini: impl Fn() + Send + 'static) { au_fond(move || Rendu::Liste(unsafe { liste(&choix) }), fini); }
+pub fn demande_fermeture(l: Vec<Ligne>, fini: impl Fn() + Send + 'static) { au_fond(move || { let (n, m, r) = unsafe { ferme(&l) }; Rendu::Bilan(l, n, m, r) }, fini); }
+
 /// Ferme les applis cochées. Rend (applis fermées, mémoire rendue, refus).
 pub unsafe fn ferme(l: &[Ligne]) -> (usize, u64, usize) {
     let (mut n, mut mem, mut refus) = (0, 0, 0);

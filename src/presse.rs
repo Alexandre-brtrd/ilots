@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Genre { Texte, Image, Fichiers }
 /// Ce que montre le menu ; les données complètes restent dans `Garde`.
 #[derive(Clone)]
-pub struct Item { pub id: u64, pub genre: Genre, pub titre: String, pub detail: String, pub quand: i64, pub mini: Option<Img>, pub fichier: String }
+pub struct Item { pub id: u64, pub genre: Genre, pub titre: String, pub detail: String, pub quand: i64, pub mini: Option<std::sync::Arc<Img>>, pub fichier: String }
 struct Garde { item: Item, formats: Vec<(u32, Vec<u8>)>, empreinte: u64 }
 #[derive(Default)]
 struct Etat { l: Vec<Garde>, courant: u64, suite: u64 }
@@ -38,6 +38,8 @@ const M_RECOPIE: u32 = WM_APP + 1;
 pub fn liste() -> (Vec<Item>, u64) { let e = ETAT.lock().unwrap(); (e.l.iter().map(|g| g.item.clone()).collect(), e.courant) }
 /// Élément actuellement dans le presse-papiers.
 pub fn tete() -> (u64, Option<Item>) { let e = ETAT.lock().unwrap(); (e.courant, e.l.iter().find(|g| g.item.id == e.courant).map(|g| g.item.clone())) }
+/// Numéro de l'élément courant, sans rien copier.
+pub fn courant() -> u64 { ETAT.lock().unwrap().courant }
 pub fn nombre() -> usize { ETAT.lock().unwrap().l.len() }
 pub fn oublie(id: u64) { ETAT.lock().unwrap().l.retain(|g| g.item.id != id); }
 pub fn vide() { ETAT.lock().unwrap().l.clear(); }
@@ -97,12 +99,15 @@ unsafe fn releve(h: HWND) -> bool {
     if !ouvre(h) { return false; }
     let r = lit();
     let _ = CloseClipboard();
-    let mut e = ETAT.lock().unwrap();
     let Some((genre, titre, detail, fichier, formats)) = r else { return false };
     let mut c = std::collections::hash_map::DefaultHasher::new();
     // la mise en forme peut changer d'une copie à l'autre ; le contenu principal décide
     formats[0].hash(&mut c);
     let empreinte = c.finish();
+    // le gros du travail se fait avant de prendre le verrou : l'affichage n'attend pas
+    let connu = ETAT.lock().unwrap().l.iter().any(|g| g.empreinte == empreinte);
+    let mini = (!connu && genre == Genre::Image).then(|| miniature(&formats[0].1)).flatten().map(std::sync::Arc::new);
+    let mut e = ETAT.lock().unwrap();
     if let Some(i) = e.l.iter().position(|g| g.empreinte == empreinte) {
         // déjà là : il remonte en tête
         let mut g = e.l.remove(i);
@@ -111,7 +116,6 @@ unsafe fn releve(h: HWND) -> bool {
         e.l.insert(0, g);
         return true;
     }
-    let mini = (genre == Genre::Image).then(|| miniature(&formats[0].1)).flatten();
     let id = e.suite; e.suite += 1; e.courant = id;
     e.l.insert(0, Garde { item: Item { id, genre, titre, detail, quand: epoch(), mini, fichier }, formats, empreinte });
     e.l.truncate(MAX);

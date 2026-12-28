@@ -20,6 +20,8 @@ pub enum Ordre { Pause, Suivant, Precedent, Va(f64), /// Une appli précise : 0 
 static TOUTES: Mutex<Vec<Morceau>> = Mutex::new(vec![]);
 /// Toutes les lectures en cours, pas seulement celle que suit Windows. Tenu à jour pendant qu'un aperçu est ouvert.
 pub fn toutes() -> Vec<Morceau> { TOUTES.lock().unwrap().clone() }
+/// Session verrouillée, écran éteint ou jeu : relevés très espacés.
+pub static PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub type Partage = Arc<Mutex<Option<Morceau>>>;
 
 pub fn demarre(reveil: impl Fn() + Send + 'static) -> (Partage, Sender<Ordre>) {
@@ -34,10 +36,12 @@ fn boucle(p: Partage, rx: Receiver<Ordre>, reveil: impl Fn()) {
     let mut g: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
     // pochette du morceau en cours : (titre, essais, image). Certaines applis l'envoient en retard, ou redonnent d'abord celle du morceau d'avant : on relit deux fois
     let mut po: (String, u32, Option<(u64, Arc<Img>)>) = Default::default();
+    let mut m_joue;
     let mut autres: std::collections::HashMap<String, (String, Option<(u64, Arc<Img>)>)> = Default::default();
     loop {
         if g.is_none() { g = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|a| a.join()).ok(); }
-        let s = g.as_ref().and_then(|g| g.GetCurrentSession().ok());
+        // « aucune session » n'est pas une erreur ; un service redémarré, si : on se rebranche
+        let s = match g.as_ref().map(|g| g.GetCurrentSession()) { Some(Ok(s)) => Some(s), Some(Err(e)) if e.code().is_err() => { g = None; None } _ => None };
         let m = s.as_ref().and_then(|s| lit(s).ok()).filter(|m| !m.titre.is_empty()).map(|mut m| {
             let cle = format!("{}|{}", m.titre, m.artiste);
             if po.0 != cle { po = (cle, 0, None); }
@@ -50,6 +54,7 @@ fn boucle(p: Partage, rx: Receiver<Ordre>, reveil: impl Fn()) {
         });
         {
             let mut v = p.lock().unwrap();
+            m_joue = m.as_ref().map(|m| m.joue).unwrap_or(false) || crate::activites::actif();
             let change = match (&*v, &m) { (Some(a), Some(b)) => a.titre != b.titre || a.joue != b.joue || a.artiste != b.artiste, (None, None) => false, _ => true };
             *v = m;
             drop(v);
@@ -68,7 +73,7 @@ fn boucle(p: Partage, rx: Receiver<Ordre>, reveil: impl Fn()) {
             }
             *TOUTES.lock().unwrap() = l;
         } else if !autres.is_empty() { autres.clear(); TOUTES.lock().unwrap().clear(); }
-        match rx.recv_timeout(Duration::from_millis(if s.is_some() { 700 } else { 2000 })) {
+        match rx.recv_timeout(Duration::from_millis(if PAUSE.load(std::sync::atomic::Ordering::Relaxed) { 5000 } else if m_joue { 700 } else if s.is_some() { 1500 } else { 2500 })) {
             Ok(Ordre::Regarde) => {}
             Ok(Ordre::Pour(id, k)) => {
                 if let Some(s) = g.as_ref().and_then(|g| g.GetSessions().ok()).into_iter().flatten().find(|s| s.SourceAppUserModelId().map(|x| x.to_string() == id).unwrap_or(false)) {

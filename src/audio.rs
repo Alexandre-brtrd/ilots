@@ -4,17 +4,18 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 
 #[derive(Default)]
-pub struct Audio { vol: Option<IAudioEndpointVolume>, id: String }
+pub struct Audio { vol: Option<IAudioEndpointVolume>, id: String, liste: Option<IMMDeviceEnumerator> }
 impl Audio {
     /// Suit le périphérique par défaut (casque branché, changement de sortie...).
     pub unsafe fn suit(&mut self) {
         let r = (|| -> Result<()> {
-            let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let e = match &self.liste { Some(e) => e.clone(), None => { let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?; self.liste = Some(e.clone()); e } };
             let d = e.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
             let p = d.GetId()?;
             let id = p.to_string().unwrap_or_default();
             CoTaskMemFree(Some(p.0 as _));
-            if id != self.id || self.vol.is_none() {
+            // même identifiant mais interface morte : service audio redémarré, casque revenu
+            if id != self.id || self.volume().is_none() {
                 self.vol = Some(d.Activate(CLSCTX_ALL, None)?);
                 self.id = id;
             }

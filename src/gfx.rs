@@ -96,6 +96,13 @@ impl Surface {
         if self.px.is_null() { return &mut []; }
         unsafe { std::slice::from_raw_parts_mut(self.px, (self.w * self.h * 4) as usize) }
     }
+    /// Comme `montre`, mais n'envoie à Windows que les `haut` premières lignes.
+    pub unsafe fn montre_haut(&self, x: i32, y: i32, haut: i32) {
+        let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let (p, t, o, r) = (POINT { x, y }, SIZE { cx: self.w, cy: self.h }, POINT { x: 0, y: 0 }, RECT { left: 0, top: 0, right: self.w, bottom: haut.clamp(1, self.h.max(1)) });
+        let i = UPDATELAYEREDWINDOWINFO { cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32, pptDst: &p, psize: &t, hdcSrc: self.dc, pptSrc: &o, pblend: &bf, dwFlags: ULW_ALPHA, prcDirty: &r, ..Default::default() };
+        if !UpdateLayeredWindowIndirect(self.hwnd, &i).as_bool() { self.montre(x, y, 255); }
+    }
     pub unsafe fn montre(&self, x: i32, y: i32, alpha: u8) {
         let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
         let _ = UpdateLayeredWindow(self.hwnd, None, Some(&POINT { x, y }), Some(&SIZE { cx: self.w, cy: self.h }),
@@ -110,7 +117,7 @@ impl Drop for Surface {
 
 pub struct Gfx {
     f: ID2D1Factory, trait_rond: Option<ID2D1StrokeStyle>, dw: IDWriteFactory, rt: ID2D1DCRenderTarget, br: ID2D1SolidColorBrush,
-    formats: HashMap<(u32, i32, u8, bool), IDWriteTextFormat>,
+    chiffres: Option<IDWriteTypography>, formats: HashMap<(u32, i32, u8, bool), IDWriteTextFormat>,
     bmps: HashMap<u64, ID2D1Bitmap>, police: String, pub generation: u32,
     /// Opacité appliquée à tout ce qu'on dessine
     pub fondu: f32,
@@ -122,7 +129,7 @@ impl Gfx {
         let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let (rt, br) = Self::cible(&f)?;
         let trait_rond = f.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 }, None).ok();
-        Ok(Gfx { f, trait_rond, dw, rt, br, formats: HashMap::new(), bmps: HashMap::new(), police: police.into(), generation: 0, fondu: 1.0, ech: 1.0, verres: vec![], plaques: HashMap::new() })
+        Ok(Gfx { f, trait_rond, dw, rt, br, formats: HashMap::new(), chiffres: None, bmps: HashMap::new(), police: police.into(), generation: 0, fondu: 1.0, ech: 1.0, verres: vec![], plaques: HashMap::new() })
     }
     unsafe fn cible(f: &ID2D1Factory) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
         let mut p = D2D1_RENDER_TARGET_PROPERTIES {
@@ -138,10 +145,12 @@ impl Gfx {
         let br = rt.CreateSolidColorBrush(&bl(1.0), None)?;
         Ok((rt, br))
     }
-    pub unsafe fn debut(&mut self, s: &Surface, echelle: f32) {
+    pub unsafe fn debut(&mut self, s: &Surface, echelle: f32) { self.debut_haut(s, echelle, s.h); }
+    /// Ne dessine que les `haut` premières lignes ; le reste de la surface garde son contenu.
+    pub unsafe fn debut_haut(&mut self, s: &Surface, echelle: f32, haut: i32) {
         self.ech = echelle;
         self.verres.clear();
-        let _ = self.rt.BindDC(s.dc, &RECT { left: 0, top: 0, right: s.w, bottom: s.h });
+        let _ = self.rt.BindDC(s.dc, &RECT { left: 0, top: 0, right: s.w, bottom: haut.clamp(1, s.h.max(1)) });
         self.rt.BeginDraw();
         self.rt.Clear(Some(&gris(0.0, 0.0)));
         self.rt.SetTransform(&Matrix3x2 { M11: echelle, M12: 0.0, M21: 0.0, M22: echelle, M31: 0.0, M32: 0.0 });
@@ -197,13 +206,15 @@ impl Gfx {
     /// Le faux verre sombre. Mis en file ici, calculé et glissé sous le dessin dans `fin`.
     pub fn verre(&mut self, r: R, ray: f32, opacite: f32) { self.verres.push((r, ray, opacite)); }
     unsafe fn pose_verres(&mut self, s: &mut Surface) {
+        if s.pixels().is_empty() { self.verres.clear(); return; }
         let (sw, sh, e) = (s.w, s.h, self.ech);
         for (r, ray, op) in std::mem::take(&mut self.verres) {
             let (w, h) = ((r.w * e).round() as i32, (r.h * e).round() as i32);
             let m = (BORD * e).ceil() as i32;
             let (x0, y0) = ((r.x * e).round() as i32 - m, (r.y * e).round() as i32 - m);
             let k = (w, h, (ray * e * 8.0) as i32, (op * 255.0) as i32);
-            if self.plaques.len() > 48 { self.plaques.clear(); }
+            // 16 Mo de plaques au plus : une seule d'Alt+Tab en pèse jusqu'à 10
+            if !self.plaques.contains_key(&k) && (self.plaques.len() > 48 || self.plaques.values().map(|p| p.len()).sum::<usize>() > 16 << 20) { self.plaques.clear(); }
             let p = self.plaques.entry(k).or_insert_with(|| plaque(w, h, m, ray * e, op, e));
             let lp = w + 2 * m;
             let px = s.pixels();
@@ -242,9 +253,9 @@ impl Gfx {
         let Some(f) = self.format(t, poids, al, true) else { return };
         let u: Vec<u16> = s.encode_utf16().collect();
         let Ok(l) = self.dw.CreateTextLayout(&u, &f, r.w, r.h) else { return };
-        if let Ok(ty) = self.dw.CreateTypography() {
-            let _ = ty.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 });
-            let _ = l.SetTypography(&ty, DWRITE_TEXT_RANGE { startPosition: 0, length: u.len() as u32 });
+        if self.chiffres.is_none() { if let Ok(ty) = self.dw.CreateTypography() { let _ = ty.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 }); self.chiffres = Some(ty); } }
+        if let Some(ty) = &self.chiffres {
+            let _ = l.SetTypography(ty, DWRITE_TEXT_RANGE { startPosition: 0, length: u.len() as u32 });
         }
         self.rt.DrawTextLayout(v(r.x, r.y), &l, self.c(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
@@ -261,6 +272,12 @@ impl Gfx {
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
+    }
+    /// Oublie les très grandes plaques : elles ne servent qu'à Alt+Tab.
+    pub fn allege(&mut self) { self.plaques.retain(|_, p| p.len() <= 4 << 20); }
+    /// Comme `image`, mais l'image n'est fabriquée que si elle n'est pas déjà en cache.
+    pub unsafe fn image_ou(&mut self, cle: u64, f: impl FnOnce() -> Img, r: R, alpha: f32) {
+        if self.bmps.contains_key(&cle) { self.image(cle, &Img { w: 1, h: 1, px: vec![0; 4] }, r, alpha); } else { let i = f(); self.image(cle, &i, r, alpha); }
     }
     /// `cle` identifie l'image dans le cache.
     pub unsafe fn image(&mut self, cle: u64, img: &Img, r: R, alpha: f32) {
@@ -291,15 +308,25 @@ fn sdf(x: f32, y: f32, w: f32, h: f32, r: f32) -> (f32, f32, f32) {
 /// Une plaque de verre sombre avec son ombre, en BGRA prémultiplié.
 fn plaque(w: i32, h: i32, m: i32, ray: f32, op: f32, e: f32) -> Vec<u8> {
     let (lw, lh) = (w + 2 * m, h + 2 * m);
-    let mut px = vec![0u8; (lw * lh * 4) as usize];
+    let mut px = vec![0u8; (lw.max(0) * lh.max(0) * 4) as usize];
+    if px.is_empty() { return px; }
     let (fw, fh) = (w as f32, h as f32);
     let hr = fh.min(64.0 * e);
-    let mut g = 0x1234_5678u32;
-    for y in 0..lh { for x in 0..lw {
+    let sur = ray.max(20.0 * e);
+    // une grande plaque se partage entre plusieurs cœurs
+    let fils = if px.len() > 1 << 20 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(6) as i32 } else { 1 };
+    let part = (lh + fils - 1) / fils;
+    let lignes = |y0: i32, px: &mut [u8]| for (n, ligne) in px.chunks_exact_mut((lw * 4) as usize).enumerate() {
+        let y = y0 + n as i32;
+        let mut g = 0x1234_5678u32 ^ (y as u32).wrapping_mul(0x9E37_79B9) | 1;
+        for x in 0..lw {
         let (fx, fy) = ((x - m) as f32 + 0.5, (y - m) as f32 + 0.5);
-        let (d, nx, ny) = sdf(fx, fy, fw, fh, ray);
+        // loin des bords, ni ombre ni liseré : le gros de la surface se calcule bien plus vite
+        let prof = fx.min(fw - fx).min(fy).min(fh - fy);
+        let coeur = prof > sur;
+        let (d, nx, ny) = if coeur { (-prof, 0.0, 0.0) } else { sdf(fx, fy, fw, fh, ray) };
         let cov = (0.5 - d).clamp(0.0, 1.0);
-        let ds = sdf(fx, fy - 2.0 * e, fw, fh, ray).0.max(0.0) / (BORD * e * 0.8);
+        let ds = if cov >= 1.0 { 1.0 } else { sdf(fx, fy - 2.0 * e, fw, fh, ray).0.max(0.0) / (BORD * e * 0.8) };
         let ombre = if ds < 1.0 { 0.30 * (1.0 - ds) * (1.0 - ds) } else { 0.0 };
         let (mut c, mut a) = (0.0f32, 0.0f32);
         if cov > 0.0 {
@@ -314,6 +341,7 @@ fn plaque(w: i32, h: i32, m: i32, ray: f32, op: f32, e: f32) -> Vec<u8> {
             let t2 = 1.0 - ((fx - fw * 0.84) / (fw * 0.34).max(34.0 * e)).hypot((fy - fh - hr * 0.2) / (hr * 0.62));
             if t2 > 0.0 { blanc(0.11 * t2 * t2); }
             // épaisseur du verre : les bords accrochent la lumière vers l'intérieur
+            if !coeur {
             blanc(0.055 * (d / (3.2 * e)).exp());
             // liseré, éclairé d'en haut à gauche
             let l = (-(nx * 0.42 + ny * 0.90)).max(0.0);
@@ -321,15 +349,20 @@ fn plaque(w: i32, h: i32, m: i32, ray: f32, op: f32, e: f32) -> Vec<u8> {
             let cote = 1.0 - 0.55 * (fx / fw);
             let bord = (1.0 - (d + 0.55 * e).abs() / (0.62 * e).max(0.62)).clamp(0.0, 1.0);
             blanc(bord * (0.10 + 0.40 * l.powf(1.4) * cote + 0.15 * l2 * l2 * (1.4 - cote)));
+            }
             // grain infime, contre les paliers dans les dégradés
             g ^= g << 13; g ^= g >> 17; g ^= g << 5;
             c += ((g & 0xFF) as f32 / 255.0 - 0.5) / 255.0;
         }
         let (c, a) = (c * cov, a * cov + ombre * (1.0 - cov));
-        let i = ((y * lw + x) * 4) as usize;
+        let i = (x * 4) as usize;
         let a = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         let c = ((c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).min(a);
-        px[i] = c; px[i + 1] = c; px[i + 2] = c; px[i + 3] = a;
-    } }
+        ligne[i] = c; ligne[i + 1] = c; ligne[i + 2] = c; ligne[i + 3] = a;
+    } };
+    if fils <= 1 { lignes(0, &mut px); } else {
+        let lignes = &lignes;
+        std::thread::scope(|s| for (k, m) in px.chunks_mut((part * lw * 4) as usize).enumerate() { s.spawn(move || lignes(k as i32 * part, m)); });
+    }
     px
 }

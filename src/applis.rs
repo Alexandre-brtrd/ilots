@@ -105,7 +105,7 @@ pub unsafe fn couleur_bande(x: i32, y: i32, w: i32) -> Option<(u8, u8, u8)> {
 
 /// Garde en mémoire l'identité des fenêtres : elle ne change pas, inutile de la relire chaque fois.
 #[derive(Default)]
-pub struct Suivi { ident: HashMap<isize, (u32, String, String)>, noms: HashMap<String, String> }
+pub struct Suivi { ident: HashMap<isize, (u32, String, String, std::time::Instant)>, noms: HashMap<String, String> }
 impl Suivi {
     pub unsafe fn fenetres(&mut self) -> Vec<Fen> {
         let mut v = vec![];
@@ -117,8 +117,9 @@ impl Suivi {
             let k = h.0 as isize;
             if self.ident.get(&k).map(|i| i.0 != pid).unwrap_or(true) {
                 let exe = crate::windows_bar::nom_exe(pid).unwrap_or_default();
-                self.ident.insert(k, (pid, exe, aumid_fenetre(h)));
-            }
+                self.ident.insert(k, (pid, exe, aumid_fenetre(h), std::time::Instant::now()));
+            // certaines applis web ne donnent leur identifiant qu'un instant après leur fenêtre
+            } else if let Some(i) = self.ident.get_mut(&k).filter(|i| i.2.is_empty() && i.3.elapsed().as_secs() < 10) { i.2 = aumid_fenetre(h); }
             let i = &self.ident[&k];
             let mut b = [0u16; 512];
             let n = GetWindowTextW(h, &mut b);
@@ -149,9 +150,20 @@ impl Suivi {
         let hote = f.exe.to_lowercase().ends_with("applicationframehost.exe");
         if hote || f.exe.is_empty() { return f.titre.clone(); }
         if let Some(n) = self.noms.get(&f.exe) { return n.clone(); }
-        let n = description(&f.exe).unwrap_or_else(|| radical(&f.exe));
-        self.noms.insert(f.exe.clone(), n.clone());
-        n
+        // la description se lit sur le disque : le nom du fichier en attendant, le vrai nom dès qu'il arrive
+        static LUS: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+        let mut l = LUS.lock().unwrap();
+        let l = l.get_or_insert_with(HashMap::new);
+        match l.get(&f.exe) {
+            Some(Some(n)) => { self.noms.insert(f.exe.clone(), n.clone()); return n.clone(); }
+            Some(None) => {}
+            None => {
+                l.insert(f.exe.clone(), None);
+                let e = f.exe.clone();
+                std::thread::spawn(move || { let n = unsafe { description(&e) }.unwrap_or_else(|| radical(&e)); if let Some(l) = LUS.lock().unwrap().as_mut() { l.insert(e, Some(n)); } });
+            }
+        }
+        radical(&f.exe)
     }
 }
 pub fn radical(p: &str) -> String { let n = p.rsplit(['\\', '/']).next().unwrap_or(p); n.rsplit_once('.').map(|x| x.0).unwrap_or(n).to_string() }
@@ -426,7 +438,11 @@ impl Icones {
     }
 }
 
+/// Une fenêtre bloquée par sa boîte de dialogue ne répond pas : c'est la boîte qu'il faut montrer.
+pub unsafe fn dialogue(h: HWND) -> HWND { let p = GetLastActivePopup(h); if p != h && IsWindowVisible(p).as_bool() { p } else { h } }
 pub unsafe fn active(h: HWND) {
+    if IsIconic(h).as_bool() { let _ = ShowWindowAsync(h, SW_RESTORE); }
+    let h = dialogue(h);
     if IsIconic(h).as_bool() { let _ = ShowWindowAsync(h, SW_RESTORE); }
     if !SetForegroundWindow(h).as_bool() { SwitchToThisWindow(h, true); }
 }

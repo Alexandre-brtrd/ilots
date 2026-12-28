@@ -29,6 +29,13 @@ pub enum Reseau { #[default] Aucun, Wifi, Cable }
 #[derive(Default)]
 pub struct Reglages { pub pause: AtomicBool, pub details: AtomicBool }
 pub type Partage = Arc<Mutex<Mesures>>;
+type Procs = Vec<(u32, String, u64, u64)>;
+static NOMS: Mutex<Option<Arc<Procs>>> = Mutex::new(None);
+/// Dernière liste des programmes, relevée ici toutes les trois secondes : l'affichage n'a pas à la refaire.
+pub fn noms() -> Arc<Procs> { NOMS.lock().unwrap().clone().unwrap_or_default() }
+static FIL: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+/// Le menu s'ouvre : la première mesure n'attend pas la seconde suivante.
+pub fn reveille() { if let Some(f) = FIL.get() { f.unpark(); } }
 
 pub fn demarre(reveil: impl Fn() + Send + 'static) -> (Partage, Arc<Reglages>) {
     let p: Partage = Default::default();
@@ -160,6 +167,8 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
     let mut procs: HashMap<u32, u64> = HashMap::new();
     let mut t_procs = Instant::now();
     let mut sig: (Option<Instant>, Option<u8>) = (None, None);
+    let mut tour = 1u32;
+    let _ = FIL.set(std::thread::current());
     loop {
         if r.pause.load(Relaxed) { av = None; net = None; std::thread::sleep(Duration::from_millis(500)); continue; }
         let mut m = p.lock().unwrap().clone();
@@ -173,7 +182,9 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
         if GlobalMemoryStatusEx(&mut s).is_ok() {
             m.ram = s.dwMemoryLoad as f32; m.ram_tot = s.ullTotalPhys as f64; m.ram_util = (s.ullTotalPhys - s.ullAvailPhys) as f64;
         }
-        if let Some(q) = &pdh {
+        // compteurs graphiques : une fois sur deux suffit quand aucun menu ne les détaille
+        tour = tour.wrapping_add(1);
+        if let Some(q) = pdh.as_ref().filter(|_| tour % 2 == 0 || r.details.load(Relaxed)) {
             PdhCollectQueryData(q.q);
             // comme le gestionnaire des tâches : le moteur le plus chargé, tous processus additionnés
             let mut mot: HashMap<String, f64> = HashMap::new();
@@ -206,12 +217,13 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
             _ => (0.0, 0.0),
         };
         net = oct.map(|(i, a, b)| (i, a, b, mt));
-        if r.details.load(Relaxed) {
-            let l = processus();
+        let details = r.details.load(Relaxed);
+        let l = if details || tour % 3 == 0 { let l = Arc::new(processus()); *NOMS.lock().unwrap() = Some(l.clone()); l } else { Default::default() };
+        if details {
             let d = t_procs.elapsed().as_secs_f64().max(0.2) * 1e7 * nc;
             t_procs = Instant::now();
             let mut par: HashMap<String, (f32, u64)> = HashMap::new();
-            for (pid, n, t, mem) in &l {
+            for (pid, n, t, mem) in l.iter() {
                 let c = procs.get(pid).map(|t0| t.saturating_sub(*t0) as f64 / d * 100.0).unwrap_or(0.0) as f32;
                 let e = par.entry(n.clone()).or_default();
                 e.0 += c; e.1 += mem;
@@ -227,7 +239,7 @@ unsafe fn boucle(p: Partage, r: Arc<Reglages>, reveil: impl Fn()) {
         pousse(&mut m.h_cpu, m.cpu); pousse(&mut m.h_ram, m.ram); if let Some(g) = m.gpu { pousse(&mut m.h_gpu, g); }
         *p.lock().unwrap() = m;
         reveil();
-        // réactif quand le menu vient de s'ouvrir
-        for _ in 0..5 { let d = r.details.load(Relaxed); std::thread::sleep(Duration::from_millis(200)); if !d && r.details.load(Relaxed) { break; } }
+        // réactif quand le menu vient de s'ouvrir : l'affichage nous réveille
+        std::thread::park_timeout(Duration::from_secs(1));
     }
 }

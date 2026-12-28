@@ -104,20 +104,58 @@ pub fn dossier() -> PathBuf {
 }
 /// Rend aussi un message si le fichier existe mais ne se lit pas : dans ce cas on ne l'écrase pas.
 pub fn lit() -> (Config, bool) {
-    match std::fs::read_to_string(dossier().join("config.json")) {
-        Ok(s) => match serde_json::from_str(s.trim_start_matches('\u{feff}')) {
-            Ok(c) => (c, true),
-            Err(e) => { journal(&format!("config.json illisible, réglages par défaut : {e}")); (Config::default(), false) }
+    let p = dossier().join("config.json");
+    match lit_fichier(&p) {
+        Ok(Some(s)) => match serde_json::from_str::<Config>(&s) {
+            Ok(c) => (borne(c), true),
+            Err(e) => {
+                journal(&format!("config.json illisible : {e}"));
+                // un fichier vide ou plein de zéros vient d'une coupure de courant, pas de toi : la copie prend le relais
+                if s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).is_empty() {
+                    if let Some(c) = std::fs::read_to_string(p.with_extension("json.bak")).ok().and_then(|s| serde_json::from_str::<Config>(&s).ok()) { journal("réglages repris de la copie de secours"); let c = borne(c); ecrit(&c); return (c, true); }
+                }
+                (Config::default(), false)
+            }
         },
-        Err(_) => { let c = Config::default(); ecrit(&c); (c, true) }
+        Ok(None) => { let c = Config::default(); ecrit(&c); (c, true) }
+        // occupé par un antivirus ou une synchronisation : on n'écrase surtout rien
+        Err(e) => { journal(&format!("config.json illisible : {e}")); (Config::default(), false) }
     }
 }
+/// Contenu d'un fichier de réglages ; None s'il n'existe pas. Insiste un peu s'il est occupé.
+pub fn lit_fichier(p: &std::path::Path) -> std::io::Result<Option<String>> {
+    let mut n = 0;
+    loop {
+        match std::fs::read_to_string(p) {
+            Ok(s) => return Ok(Some(s.trim_start_matches('\u{feff}').to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if n >= 3 || e.kind() == std::io::ErrorKind::InvalidData => return Err(e),
+            Err(_) => { n += 1; std::thread::sleep(std::time::Duration::from_millis(100)); }
+        }
+    }
+}
+/// Une valeur absurde écrite à la main ne doit pas empêcher la barre de démarrer.
+fn borne(mut c: Config) -> Config {
+    let b = |v: f32, a: f32, z: f32, d: f32| if v.is_finite() { v.clamp(a, z) } else { d };
+    c.hauteur = b(c.hauteur, 32.0, 96.0, 48.0);
+    c.opacite = b(c.opacite, 0.0, 1.0, 0.72);
+    c.ile_taille = b(c.ile_taille, 0.5, 2.0, 1.0);
+    for m in &mut c.ile_minuteurs { *m = (*m).clamp(1, 600); }
+    c.delai_menu_ms = c.delai_menu_ms.min(5000);
+    c
+}
 pub fn ecrit(c: &Config) {
-    if let Ok(s) = serde_json::to_string_pretty(c) { ecrit_atomique(&dossier().join("config.json"), s.as_bytes()); }
+    if let Ok(s) = serde_json::to_string_pretty(c) {
+        let p = dossier().join("config.json");
+        if std::fs::metadata(&p).map(|m| m.len() > 20).unwrap_or(false) { let _ = std::fs::copy(&p, p.with_extension("json.bak")); }
+        ecrit_atomique(&p, s.as_bytes());
+    }
 }
 pub fn ecrit_atomique(p: &std::path::Path, o: &[u8]) {
     let t = p.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&t, o).is_ok() && std::fs::rename(&t, p).is_err() { let _ = std::fs::remove_file(&t); }
+    // sur le disque pour de bon avant de remplacer l'ancien : une coupure de courant ne laisse pas un fichier vide
+    let ok = std::fs::File::create(&t).and_then(|mut f| { use std::io::Write; f.write_all(o)?; f.sync_all() }).is_ok();
+    if ok && std::fs::rename(&t, p).is_err() { let _ = std::fs::remove_file(&t); }
 }
 pub fn journal(m: &str) {
     use std::io::Write;

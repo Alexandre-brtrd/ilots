@@ -43,14 +43,15 @@ const COPIES: usize = 7;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Batterie { pub pct: u8, pub secteur: bool, pub charge: bool, pub watts: Option<f32>, pub temps: Option<i64> }
 #[derive(Clone, PartialEq, Debug)]
-pub enum Zone { Demarrer, Recherche, Ajouter, Epinglee(String), Ouverte(String), Groupe(String), Perf, Ia, Musique, Presse, Cachees, Reseau, Son, Batterie, Heure }
+pub enum Zone { Demarrer, Recherche, Ajouter, Epinglee(String), Ouverte(String), Groupe(String), Perf, Ia, Musique, Presse, Cachees, Reseau, Son, Batterie, Heure, Reglages }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Action {
     Rien, Clic(Zone), Fenetre(isize), Ferme(isize), Ouvre(String), Gestionnaire, Menage, Coche(usize), Balaie, Quitte(String), Toutes, Recopie(u64), Efface(u64), EffaceTout,
     /// Menu réseau : 0 accueil, 1 Wi-Fi, 2 Bluetooth
     Volet(u8), Appareil(String), Decouvre, Associe(String), Wifi(String), Valide, Oeil,
     Pause, Suivant, Precedent, Position, Volume, Luminosite, Muet, /// Lecture d'une appli : 0 pause, 1 précédent, 2 suivant.
-    Media(String, u8), VolumeDe(String), MuetDe(String), Tuile(usize), Terminal, Choisit(usize), Lance(Epingle), Energie(usize), Cachee(isize, u32), Mois(i32),
+    Media(String, u8), VolumeDe(String), MuetDe(String), /// Page de réglages : interrupteur, curseur, fichier.
+    Reglage(usize), Regle(usize), Fichier, Tuile(usize), Terminal, Choisit(usize), Lance(Epingle), Energie(usize), Cachee(isize, u32), Mois(i32),
 }
 /// Icône en cours de déplacement. `cle` : appli, ou « g:nom » pour un groupe entier.
 #[derive(Clone, Debug)]
@@ -61,7 +62,8 @@ pub struct Barre {
     pub hwnd: HWND, pub ecran: isize, pub rc: RECT, pub ech: f32, pub s: Option<Surface>, pub x: i32, pub y: i32,
     pub zones: Vec<(R, Zone)>, pub visible: bool, pub fond: Option<(u8, u8, u8)>, pub bande: crate::bande::Bande, empreinte: u64,
 }
-pub struct Menu { pub hwnd: HWND, pub vign: HWND, s: Option<Surface>, pub zone: Option<Zone>, barre: usize, ech: f32, x: i32, y: i32, w: f32, h: f32, ouvert: Option<Instant>, zones: Vec<(R, Action)>, vignettes: Vec<isize>, vdef: Vec<(isize, R)>, vus: Vec<isize>, vpos: (i32, i32, i32), vif: bool, nb: usize, empreinte: u64 }
+pub struct Menu { pub hwnd: HWND, pub vign: HWND, s: Option<Surface>, pub zone: Option<Zone>, barre: usize, ech: f32, x: i32, y: i32, w: f32, h: f32, ouvert: Option<Instant>, zones: Vec<(R, Action)>, vignettes: Vec<isize>, vdef: Vec<(isize, R)>, vus: Vec<isize>, vpos: (i32, i32, i32), vif: bool, /// Activités relevées une fois par dessin : la taille et le contenu s'accordent.
+    acts: Vec<(Appli, crate::activites::Act)>, mixeur: Vec<(String, crate::activites::Son)>, nb: usize, empreinte: u64 }
 
 pub struct Ui {
     /// Alt+Tab, et fenêtres de la plus récemment utilisée à la plus ancienne
@@ -78,7 +80,8 @@ pub struct Ui {
     survol: Option<(usize, Zone, Instant)>, sortie: Option<Instant>, menage: Option<Vec<menage::Ligne>>, bilan: Option<String>, defile_titre: bool, vu_souris: Instant, rythme: u32, gele: Option<(u32, Instant)>, souris: (i32, i32), mois: i32, traine: Option<Action>,
     /// Élément sur lequel on vient de cliquer : son menu ne se rouvre pas tant que la souris n'en est pas sortie.
     pub tait: Option<(usize, Zone)>, pub prise: Option<Prise>, pub en_jeu: bool, anime: bool, pub lien: crate::fond::Lien,
-    pub sf: sansfil::Partage, pub sfo: Option<sansfil::Ordres>, pub volet: u8, pub mdp: Option<(sansfil::Reseau, String)>, pub mdp_vu: bool, suivi_souris: bool,
+    pub sf: sansfil::Partage, pub sfo: Option<sansfil::Ordres>, pub volet: u8, pub mdp: Option<(sansfil::Reseau, String)>, pub mdp_vu: bool, suivi_souris: bool, tic_son: u32, /// Barre parcourue au clavier : rang de l'élément choisi.
+    pub clavier: Option<usize>,
 }
 
 /// « Éditeur » se trouve en tapant « editeur ».
@@ -90,9 +93,9 @@ impl Ui {
         Ui {
             lien: Default::default(), sf: Default::default(), sfo: None, volet: 0, mdp: None, mdp_vu: false,
             ile, alt, mru: vec![], cfg, cfg_ok, g, barres: vec![],
-            menu: Menu { hwnd: menu, vign, s: None, zone: None, barre: 0, ech: 1.0, x: 0, y: 0, w: 0.0, h: 0.0, ouvert: None, zones: vec![], vignettes: vec![], vdef: vec![], vus: vec![], vpos: (0, 0, 0), vif: false, nb: 0, empreinte: 0 },
+            menu: Menu { hwnd: menu, vign, s: None, zone: None, barre: 0, ech: 1.0, x: 0, y: 0, w: 0.0, h: 0.0, ouvert: None, zones: vec![], vignettes: vec![], vdef: vec![], vus: vec![], vpos: (0, 0, 0), vif: false, acts: vec![], mixeur: vec![], nb: 0, empreinte: 0 },
             suivi: Suivi::default(), ic, ep: vec![], ouv: vec![], actif: 0, clignote: HashSet::new(), fermees: HashMap::new(), tourne: HashSet::new(), chemins: HashMap::new(), perf: perf.0, reg: perf.1, ia, media: media.0, ordres: media.1, rap: rap.0, rapo: rap.1,
-            audio: Default::default(), son: None, batterie: None, catalogue: Default::default(), filtre: String::new(), index: Default::default(), trouvailles: vec![], oubli: None, recents: Default::default(), toutes: false, defile: 0, choix: 0, arme: None, vu_souris: Instant::now(), rythme: 0, survol: None, sortie: None, menage: None, bilan: None, defile_titre: false, gele: None, souris: (i32::MIN, 0), mois: 0, traine: None, tait: None, prise: None, en_jeu: false, anime: false, suivi_souris: false,
+            audio: Default::default(), son: None, batterie: None, catalogue: Default::default(), filtre: String::new(), index: Default::default(), trouvailles: vec![], oubli: None, recents: Default::default(), toutes: false, defile: 0, choix: 0, arme: None, vu_souris: Instant::now(), rythme: 0, survol: None, sortie: None, menage: None, bilan: None, defile_titre: false, gele: None, souris: (i32::MIN, 0), mois: 0, traine: None, tait: None, prise: None, en_jeu: false, anime: false, suivi_souris: false, tic_son: 0, clavier: None,
         }
     }
 
@@ -121,6 +124,8 @@ impl Ui {
             self.barres.push(Barre { hwnd: h, ecran: 0, rc: RECT::default(), ech: 0.0, s: None, x: 0, y: 0, zones: vec![], visible: false, fond: None, bande: Default::default(), empreinte: 0 });
         }
         let trop: Vec<_> = self.barres.drain(e.len()..).map(|b| b.hwnd).collect();
+        // la barre qui suivait la souris a pu partir avec son écran
+        if !trop.is_empty() { self.suivi_souris = false; self.survol = None; self.prise = None; }
         for (b, (m, rc, ech, _)) in self.barres.iter_mut().zip(e) {
             b.ecran = m;
             if b.rc == rc && b.ech == ech && b.s.is_some() { continue; }
@@ -152,15 +157,16 @@ impl Ui {
         else if a != 0 && !self.est_a_nous(hw(a)) { self.actif = 0; }
         self.clignote.remove(&a);
     }
-    pub unsafe fn maj_tourne(&mut self) {
+    /// `frais` : une appli vient de s'arrêter, le relevé d'arrière-plan serait en retard.
+    pub unsafe fn maj_tourne(&mut self, frais: bool) {
         if self.actif != 0 { if let Some(a) = self.ep.iter().chain(&self.ouv).find(|a| a.fens.iter().any(|f| f.h == self.actif)) { if let Some(e) = a.epingle.clone().or_else(|| epingle_de(a)) { recents::note(&e); } } }
-        let procs = perf::processus();
+        let procs = if frais { std::sync::Arc::new(perf::processus()) } else { let p = perf::noms(); if p.is_empty() { std::sync::Arc::new(perf::processus()) } else { p } };
         // le chemin d'un programme ne change pas : on ne le lit qu'une fois
         let vus: HashSet<u32> = procs.iter().map(|p| p.0).collect();
         self.chemins.retain(|k, _| vus.contains(k));
-        for p in &procs { self.chemins.entry(p.0).or_insert_with(|| crate::windows_bar::nom_exe(p.0).filter(|c| c.to_lowercase().contains("\\windowsapps\\")).unwrap_or_default()); }
+        for p in procs.iter() { self.chemins.entry(p.0).or_insert_with(|| crate::windows_bar::nom_exe(p.0).filter(|c| c.to_lowercase().contains("\\windowsapps\\")).unwrap_or_default()); }
         let store: Vec<String> = self.chemins.values().filter(|c| !c.is_empty()).cloned().collect();
-        let l: HashSet<String> = procs.into_iter().map(|p| p.1.to_lowercase()).collect();
+        let l: HashSet<String> = procs.iter().map(|p| p.1.to_lowercase()).collect();
         // explorer.exe tourne toujours : pour lui, seule une fenêtre compte
         self.tourne = self.ep.iter().filter(|a| a.epingle.as_ref().map(|e| {
             let n = e.exe.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
@@ -215,6 +221,8 @@ impl Ui {
             let q = &mut self.barres[i].bande;
             if !q.prete(a.0 as isize) { self.relance_teinte(h, 180); return; }
             if q.age() < 400 { self.relance_teinte(h, 260); }
+            // teinte stable : lire l'écran coûte, on y revient toutes les trois secondes ou dès que la fenêtre active change
+            else if self.barres[i].fond.is_some() && !self.barres[i].bande.perimee(self.actif) { return; }
         } else { self.barres[i].bande.lache(); }
         let b = &self.barres[i];
         let (rc, res) = (b.rc, ((self.cfg.hauteur + MARGE * 1.5) * b.ech).round() as i32);
@@ -225,6 +233,8 @@ impl Ui {
             let y = (rc.bottom - res - (3.0 * b.ech).ceil() as i32).min(r.bottom - (12.0 * b.ech) as i32);
             couleur_bande(rc.left, y, rc.right - rc.left).or(b.fond)
         } else { None };
+        self.barres[i].bande.note(self.actif);
+        let b = &self.barres[i];
         // un menu ouvert cache une partie de la fenêtre : on garde la teinte d'avant
         if self.menu.zone.is_some() && f.is_some() && b.fond.is_some() { return; }
         self.barres[i].fond = f;
@@ -488,11 +498,12 @@ impl Ui {
         if GetCursorPos(&mut p).is_err() { return; }
         let bouge = (p.x, p.y) != self.souris;
         self.souris = (p.x, p.y);
+        let avant = (self.survol.as_ref().map(|s| (s.0, s.1.clone())), self.menu.zone.clone(), self.menu.barre);
         if let Some(a) = self.traine.clone() {
-            if GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 { self.fin_glisse(a); } else { self.glisse(&a); return; }
+            if GetAsyncKeyState(clic_gauche()) >= 0 { self.fin_glisse(a); } else { self.glisse(&a); return; }
         }
         if let Some(pr) = &mut self.prise {
-            if GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 && !pr.actif { self.prise = None; }
+            if GetAsyncKeyState(clic_gauche()) >= 0 && !pr.actif { self.prise = None; }
             else {
                 if !pr.actif && (p.x - pr.x0).abs() as f32 > 7.0 * self.barres[pr.barre.min(self.barres.len() - 1)].ech { pr.actif = true; self.ferme_menu(); }
                 if self.prise.as_ref().map(|p| p.actif).unwrap_or(false) { self.survol = None; self.dessine_barres(); return; }
@@ -518,7 +529,8 @@ impl Ui {
             let s = *self.sortie.get_or_insert_with(Instant::now);
             if s.elapsed().as_millis() > 260 { self.ferme_menu(); }
         }
-        if bouge || self.survol.is_some() { self.dessine_barres(); }
+        // la barre ne change que si l'élément survolé ou le menu change ; le reste passe par `rafraichit`
+        if avant != (self.survol.as_ref().map(|s| (s.0, s.1.clone())), self.menu.zone.clone(), self.menu.barre) { self.dessine_barres(); }
         if self.menu.zone.is_some() && bouge { self.dessine_menu(false); }
         if self.survol.is_none() && self.menu.zone.is_none() {
             self.suivi_souris = false;
@@ -528,9 +540,23 @@ impl Ui {
         }
     }
 
+    /// Win+T puis flèches : 0 entrée, 1 précédent, 2 suivant, 3 valider, 4 sortir. Rend l'élément à activer.
+    pub unsafe fn au_clavier(&mut self, k: usize) -> Option<Zone> {
+        let n = self.barres.iter().position(|b| b.visible)?;
+        let nb = self.barres[n].zones.len();
+        if nb == 0 || k == 4 || (k > 0 && self.clavier.is_none()) { self.clavier = None; self.survol = None; self.ferme_menu(); self.dessine_barres(); return None; }
+        let i = match (k, self.clavier) { (0, None) => self.barres[n].zones.iter().position(|z| matches!(z.1, Zone::Epinglee(_) | Zone::Groupe(_) | Zone::Ouverte(_))).unwrap_or(0), (1, Some(i)) => (i + nb - 1) % nb, (3, Some(i)) => i.min(nb - 1), (_, i) => (i.unwrap_or(0) + 1) % nb };
+        let z = self.barres[n].zones[i].1.clone();
+        if k == 3 { self.clavier = None; self.survol = None; self.ferme_menu(); self.dessine_barres(); return Some(z); }
+        self.clavier = Some(i);
+        self.survol = Some((n, z.clone(), Instant::now()));
+        if matches!(z, Zone::Demarrer | Zone::Recherche | Zone::Ajouter) { self.ferme_menu(); } else { self.ouvre_menu(n, z); }
+        self.dessine_barres();
+        None
+    }
     // ---- menu ----
     /// Les menus d'ajout et Démarrer restent ouverts jusqu'à un clic ailleurs, pour laisser taper une recherche.
-    pub fn fige(&self) -> bool { self.mdp.is_some() || matches!(self.menu.zone, Some(Zone::Ajouter | Zone::Demarrer | Zone::Recherche)) }
+    pub fn fige(&self) -> bool { self.mdp.is_some() || matches!(self.menu.zone, Some(Zone::Ajouter | Zone::Demarrer | Zone::Recherche | Zone::Reglages)) }
     /// Ouvre ou ferme un menu à recherche. Sans souris dessus (touche Windows), sur l'écran du curseur.
     pub unsafe fn bascule_recherche(&mut self, z: Zone) {
         if self.menu.zone.as_ref() == Some(&z) { self.ferme_menu(); return; }
@@ -850,13 +876,14 @@ impl Ui {
             self.g.rr(R::new(r.right() - 7.0, r.y + 58.0 + h * self.defile as f32 / n, 3.0, (h * LIGNES as f32 / n).max(18.0)), 1.5, bl(0.3));
         }
     }
-    unsafe fn ouvre_menu(&mut self, n: usize, z: Zone) {
+    pub unsafe fn ouvre_menu(&mut self, n: usize, z: Zone) {
         if let Zone::Epinglee(c) | Zone::Ouverte(c) = &z {
             // appli fermée : rien à montrer
             if !self.appli(c).map(|a| self.vivante(a)).unwrap_or(false) { self.ferme_menu(); return; }
         }
         let premier = self.menu.zone.is_none();
         self.reg.details.store(z == Zone::Perf, Relaxed);
+        if z == Zone::Perf { perf::reveille(); }
         self.volet = 0; self.mdp = None;
         if z == Zone::Reseau { let _ = self.rapo.send(rapides::Ordre::Lit); if let Some(o) = &self.sfo { let _ = o.bt.send(sansfil::OrdreBt::Lit); } }
         self.mois = 0;
@@ -869,7 +896,7 @@ impl Ui {
         if premier { self.menu.ouvert = Some(Instant::now()); }
         self.menu.nb = 0;
         self.menu.vif = false;
-        if matches!(self.menu.zone, Some(Zone::Epinglee(_) | Zone::Ouverte(_))) && self.cfg.activites { crate::activites::regarde(true); let _ = self.ordres.send(Ordre::Regarde); }
+        if matches!(self.menu.zone, Some(Zone::Epinglee(_) | Zone::Ouverte(_) | Zone::Groupe(_) | Zone::Son)) && self.cfg.activites { crate::activites::regarde(true); let _ = self.ordres.send(Ordre::Regarde); }
         self.dessine_menu(true);
         let _ = ShowWindow(self.menu.hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(self.menu.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -946,6 +973,7 @@ impl Ui {
     /// Contenu qui change tout seul (mesures, relevés, horloge).
     pub unsafe fn rafraichit(&mut self) {
         if self.en_jeu { return; }
+        self.menage_recolte();
         self.rattrape_survol();
         self.alt_rafraichit();
         self.ile_nouvelles();
@@ -962,7 +990,7 @@ impl Ui {
     unsafe fn pose_menu(&mut self) {
         let Some(s) = &self.menu.s else { return };
         // entrée : 170 ms de glissement vers le haut avec un fondu
-        let t = self.menu.ouvert.map(|t| t.elapsed().as_secs_f32() / 0.17).unwrap_or(1.0).min(1.0);
+        let t = if anime() { self.menu.ouvert.map(|t| t.elapsed().as_secs_f32() / 0.17).unwrap_or(1.0).min(1.0) } else { 1.0 };
         let e = 1.0 - (1.0 - t).powi(3);
         s.montre(self.menu.x, self.menu.y + ((1.0 - e) * 12.0 * self.menu.ech) as i32, (e * 255.0) as u8);
     }
@@ -976,13 +1004,19 @@ impl Ui {
             if i == self.menu.empreinte { return; }
             self.menu.empreinte = i;
         }
+        self.menu.acts = match &z {
+            Zone::Epinglee(c) | Zone::Ouverte(c) => self.appli(c).cloned().map(|a| self.activites(&a, None).into_iter().take(ACTIVITES).map(|x| (a.clone(), x)).collect()).unwrap_or_default(),
+            Zone::Groupe(g) => self.activites_groupe(g),
+            _ => vec![],
+        };
+        if z == Zone::Son { self.menu.mixeur = crate::activites::mixeur(); self.menu.vif = !self.menu.mixeur.is_empty(); }
         let (w, h) = self.taille(&z);
         let (tw, th) = (w + 2.0 * OMBRE, h + 2.0 * OMBRE);
         let (pw, ph) = ((tw * ech).round() as i32, (th * ech).round() as i32);
         let mut s = match self.menu.s.take() { Some(s) if s.w == pw && s.h == ph => s, _ => Surface::new(self.menu.hwnd, pw, ph) };
         let b = &self.barres[self.menu.barre.min(self.barres.len() - 1)];
         // Démarrer s'ouvre au milieu de l'écran, comme la barre ; les autres au-dessus de leur icône
-        let cx = if matches!(z, Zone::Demarrer | Zone::Recherche) { (b.rc.right - b.rc.left) as f32 / 2.0 / ech } else { b.zones.iter().find(|r| r.1 == z).map(|r| r.0.cx()).unwrap_or(0.0) };
+        let cx = if matches!(z, Zone::Demarrer | Zone::Recherche | Zone::Reglages) { (b.rc.right - b.rc.left) as f32 / 2.0 / ech } else { b.zones.iter().find(|r| r.1 == z).map(|r| r.0.cx()).unwrap_or(0.0) };
         self.menu.x = (b.x + ((cx - tw / 2.0) * ech) as i32).clamp(b.rc.left, (b.rc.right - pw).max(b.rc.left));
         self.menu.y = b.y - ph + (OMBRE * ech) as i32;
         // la recherche garde son champ au même endroit et s'allonge vers le bas
@@ -1005,6 +1039,7 @@ impl Ui {
             Zone::Recherche => self.m_recherche(r, p),
             Zone::Presse => self.m_presse(r, p),
             Zone::Son => self.m_son(r, p),
+            Zone::Reglages => self.m_reglages(r, p),
             Zone::Reseau => self.m_reseau(r, p),
             Zone::Batterie => self.m_batterie(r),
             Zone::Groupe(g) => { let g = g.clone(); self.m_groupe(r, p, &g) }
@@ -1029,15 +1064,16 @@ impl Ui {
             }),
             Zone::Ajouter => (340.0, 68.0 + LIGNES as f32 * 40.0),
             Zone::Musique => (400.0, 166.0),
-            Zone::Groupe(g) => { let n = self.membres(g).len().max(1); let c = colonnes(n); (c as f32 * 84.0 + 20.0, n.div_ceil(c) as f32 * 78.0 + 42.0) }
+            Zone::Groupe(g) => { let n = self.membres(g).len().max(1); let c = colonnes(n); let h = self.haut_activites(); let w = c as f32 * 84.0 + 20.0; (if h > 0.0 { w.max(300.0) } else { w }, n.div_ceil(c) as f32 * 78.0 + 42.0 + if h > 0.0 { h + 4.0 } else { 0.0 }) }
             Zone::Heure => (300.0, 326.0),
             Zone::Presse => (360.0, { let n = presse::nombre(); if n == 0 { 96.0 } else { 56.0 + n.min(COPIES) as f32 * 56.0 } }),
-            Zone::Son => (290.0, 60.0),
+            Zone::Son => { let n = self.menu.mixeur.len(); (320.0, 60.0 + if n > 0 { n as f32 * 44.0 + 14.0 } else { 0.0 }) }
+            Zone::Reglages => crate::reglages::taille(),
             Zone::Reseau => { let n = self.sf.lock().unwrap().appareils.len().min(3); (384.0, 300.0 + if self.rap.lock().unwrap().luminosite.is_some() { 38.0 } else { 0.0 } + if n > 0 { 32.0 + n as f32 * 44.0 } else { 0.0 }) }
             Zone::Batterie => (300.0, 134.0),
             Zone::Cachees => { let n = zone::liste().len().max(1); let c = colonnes(n); if zone::liste().is_empty() { (230.0, 52.0) } else { ((c as f32 * 40.0 + 20.0).max(170.0), n.div_ceil(c) as f32 * 40.0 + 38.0) } }
-            Zone::Epinglee(c) | Zone::Ouverte(c) if self.menu.nb == 0 && self.appli(c).map(|a| a.fens.is_empty()).unwrap_or(true) => { let h = self.haut_activites(c); (if h > 0.0 { 300.0 } else { 230.0 }, 104.0 + h) }
-            Zone::Epinglee(c) | Zone::Ouverte(c) => { let n = self.appli(c).map(|a| a.fens.len()).unwrap_or(1).clamp(1, 5).max(self.menu.nb); let (tw, th) = tuile(n); (n as f32 * tw + 16.0, 8.0 + th + self.haut_activites(c) + 50.0) }
+            Zone::Epinglee(c) | Zone::Ouverte(c) if self.menu.nb == 0 && self.appli(c).map(|a| a.fens.is_empty()).unwrap_or(true) => { let h = self.haut_activites(); (if h > 0.0 { 300.0 } else { 230.0 }, 104.0 + h) }
+            Zone::Epinglee(c) | Zone::Ouverte(c) => { let n = self.appli(c).map(|a| a.fens.len()).unwrap_or(1).clamp(1, 5).max(self.menu.nb); let (tw, th) = tuile(n); (n as f32 * tw + 16.0, 8.0 + th + self.haut_activites() + 50.0) }
         }
     }
 
@@ -1103,7 +1139,23 @@ impl Ui {
         self.g.txt("Nettoyer l'arrière-plan", c, 12.5, 600, Al::C, bl(0.95));
         self.menu.zones.push((c, Action::Menage));
     }
-    pub unsafe fn menage_ouvre(&mut self) { self.bilan = None; let mut l = menage::liste(&self.cfg.menage); l.truncate(MENAGE); self.menage = Some(l); self.dessine_menu(true); }
+    fn reveille_moi(&self) -> impl Fn() + Send + 'static { let h = self.menu.hwnd.0 as isize; move || unsafe { let _ = PostMessageW(Some(hw(h)), WM_REVEIL, WPARAM(0), LPARAM(0)); } }
+    pub unsafe fn menage_ouvre(&mut self) { self.bilan = Some(LECTURE.into()); self.menage = Some(vec![]); menage::demande_liste(self.cfg.menage.clone(), self.reveille_moi()); self.dessine_menu(true); }
+    unsafe fn menage_recolte(&mut self) {
+        let Some(r) = menage::rendu() else { return };
+        // menu refermé entre-temps : plus rien à montrer
+        if self.menage.is_none() { return; }
+        match r {
+            menage::Rendu::Liste(mut l) => { l.truncate(MENAGE); self.menage = Some(l); self.bilan = None; }
+            menage::Rendu::Bilan(l, n, mem, refus) => {
+                let mut t = if n == 0 { "Rien n'a pu être fermé".to_string() } else { format!("{n} appli{} fermée{} · {} libérés", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }, poids(mem)) };
+                if refus > 0 { t += &format!(" · {refus} refus"); }
+                self.bilan = Some(t);
+                // ce qui vient d'être fermé quitte la liste ; ce que Windows relance reviendra à la prochaine ouverture
+                self.menage = Some(l.into_iter().filter(|a| !a.coche).collect());
+            }
+        }
+    }
     pub unsafe fn menage_coche(&mut self, i: usize) {
         if let Some(l) = self.menage.as_mut().and_then(|l| l.get_mut(i)) {
             l.coche = !l.coche;
@@ -1114,14 +1166,10 @@ impl Ui {
         self.dessine_menu(true);
     }
     pub unsafe fn menage_ferme(&mut self) {
-        let Some(l) = self.menage.take() else { return };
-        if !l.iter().any(|a| a.coche) { self.menage = Some(l); return; }
-        let (n, mem, refus) = menage::ferme(&l);
-        let mut t = if n == 0 { "Rien n'a pu être fermé".to_string() } else { format!("{n} appli{} fermée{} · {} libérés", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }, poids(mem)) };
-        if refus > 0 { t += &format!(" · {refus} refus"); }
-        self.bilan = Some(t);
-        // ce qui vient d'être fermé quitte la liste ; ce que Windows relance reviendra à la prochaine ouverture
-        self.menage = Some(l.into_iter().filter(|a| !a.coche).collect());
+        let Some(l) = self.menage.clone() else { return };
+        if self.bilan.is_some() || !l.iter().any(|a| a.coche) { return; }
+        self.bilan = Some("Fermeture…".into());
+        menage::demande_fermeture(l, self.reveille_moi());
         self.dessine_menu(true);
     }
     unsafe fn m_menage(&mut self, r: R, p: (f32, f32)) {
@@ -1130,7 +1178,7 @@ impl Ui {
         self.g.txt("Applis en arrière-plan", R::new(r.x + 20.0, r.y + 14.0, 240.0, 20.0), 13.0, 600, Al::G, bl(0.95));
         self.g.txt("Coche ce qu'Îlots peut fermer. Il s'en souviendra.", R::new(r.x + 20.0, r.y + 33.0, r.w - 40.0, 16.0), 11.0, 500, Al::G, bl(0.55));
         let mut y = r.y + 56.0;
-        if l.is_empty() { self.g.txt("Plus rien à fermer", R::new(r.x, y, r.w, 32.0), 12.0, 500, Al::C, bl(0.6)); }
+        if l.is_empty() && self.bilan.as_deref() != Some(LECTURE) { self.g.txt("Plus rien à fermer", R::new(r.x, y, r.w, 32.0), 12.0, 500, Al::C, bl(0.6)); }
         for (i, a) in l.iter().enumerate() {
             let c = R::new(r.x + 10.0, y, r.w - 20.0, 32.0);
             if c.has(p.0, p.1) { self.g.rr(c, 9.0, bl(0.09)); }
@@ -1262,6 +1310,8 @@ impl Ui {
     }
     unsafe fn m_son(&mut self, r: R, p: (f32, f32)) {
         let (v, muet) = self.son.unwrap_or((0.0, true));
+        self.melangeur(r, p);
+        let r = R::new(r.x, r.y, r.w, 60.0);
         let c = R::new(r.x + 10.0, r.y + 10.0, 40.0, 40.0);
         haut_parleur(&self.g, c.cx(), c.cy(), 17.0, bl(0.92), self.son);
         self.menu.zones.push((c, Action::Muet));
@@ -1269,6 +1319,30 @@ impl Ui {
         glissiere(&self.g, b, v, !muet && (b.has(p.0, p.1) || self.traine == Some(Action::Volume)), !muet);
         self.g.txt(&format!("{:.0}", v * 100.0), R::new(r.right() - 54.0, r.y, 36.0, r.h), 14.0, 600, Al::D, bl(0.95));
         self.menu.zones.push((b, Action::Volume));
+    }
+    /// Volume de chaque appli qui a un son ouvert.
+    unsafe fn melangeur(&mut self, r: R, p: (f32, f32)) {
+        let l = self.menu.mixeur.clone();
+        if l.is_empty() { return; }
+        self.menu.zones.push((r, Action::Rien));
+        self.g.trait_((r.x + 18.0, r.y + 60.0), (r.right() - 18.0, r.y + 60.0), bl(0.09), 1.0);
+        let px = (22.0 * self.menu.ech).round() as i32;
+        for (i, (cle, s)) in l.iter().enumerate() {
+            let y = r.y + 67.0 + i as f32 * 44.0;
+            let a = self.ep.iter().chain(&self.ouv).find(|a| Self::cle_son(a).as_deref() == Some(cle)).cloned();
+            let nom = a.as_ref().map(|a| a.nom.clone()).unwrap_or_else(|| { let mut c = cle.chars(); c.next().map(|x| x.to_uppercase().chain(c).collect()).unwrap_or_default() });
+            let c = R::new(r.x + 12.0, y + 4.0, 36.0, 36.0);
+            if c.has(p.0, p.1) { self.g.rr(c, 10.0, bl(0.12)); }
+            match &a { Some(a) => { let ic = self.ic.prend(a, px); self.icone(ic, &format!("m{}", a.cle), &a.nom, R::new(c.cx() - 11.0, c.cy() - 11.0, 22.0, 22.0), !s.muet, if s.muet { 0.4 } else { 1.0 }); } None => haut_parleur(&self.g, c.cx(), c.cy(), 15.0, bl(0.85), Some((s.vol, s.muet))) }
+            self.menu.zones.push((c, Action::MuetDe(cle.clone())));
+            self.g.txt(&nom, R::new(r.x + 58.0, y + 3.0, r.w - 150.0, 17.0), 11.5, 600, Al::G, bl(if s.muet { 0.5 } else { 0.92 }));
+            self.g.txt(&if s.muet { "muet".to_string() } else { format!("{:.0}", s.vol * 100.0) }, R::new(r.right() - 64.0, y + 3.0, 46.0, 17.0), 11.0, 600, Al::D, bl(0.6));
+            let b = R::new(r.x + 58.0, y + 20.0, r.w - 116.0, 18.0);
+            let act = Action::VolumeDe(cle.clone());
+            glissiere(&self.g, b, s.vol, !s.muet && (b.has(p.0, p.1) || self.tire(&act)), !s.muet);
+            self.menu.zones.push((b, act));
+            self.egaliseur(r.right() - 40.0, y + 29.0, 13.0, Some(s.niveau), !s.muet && s.entendu);
+        }
     }
     /// Réglages rapides : bascules directes et raccourcis vers les options de Windows.
     /// Une ligne par appareil : cliquer le connecte ou le déconnecte.
@@ -1456,8 +1530,7 @@ impl Ui {
     }
     unsafe fn pictogramme(&mut self, i: usize, r: R, noir: bool, a: f32) {
         let k = graine(&format!("picto{i}{noir}"));
-        let img = rapides::pictogramme(i, noir);
-        self.g.image(k, &img, r, a);
+        self.g.image_ou(k, || rapides::pictogramme(i, noir), r, a);
     }
     unsafe fn m_batterie(&mut self, r: R) {
         let b = self.batterie.unwrap_or_default();
@@ -1513,7 +1586,7 @@ impl Ui {
         }
         self.g.txt(&dit, R::new(r.x + 10.0, r.bottom() - 26.0, r.w - 20.0, 20.0), 11.0, 500, Al::C, bl(0.65));
     }
-    fn haut_activites(&self, cle: &str) -> f32 { self.appli(cle).map(|a| self.activites(a, None).iter().take(ACTIVITES).map(|x| crate::activites::haut(x) + 6.0).sum()).unwrap_or(0.0) }
+    fn haut_activites(&self) -> f32 { self.menu.acts.iter().map(|x| crate::activites::haut(&x.1) + 6.0).sum() }
     pub fn menu_zone(&mut self, r: R, a: Action) { self.menu.zones.push((r, a)); }
     pub fn tire(&self, a: &Action) -> bool { self.traine.as_ref() == Some(a) }
     unsafe fn m_fenetres(&mut self, r: R, p: (f32, f32), cle: &str) {
@@ -1528,10 +1601,10 @@ impl Ui {
             self.g.txt("Tourne en arrière-plan", R::new(r.x + 18.0, r.y + 29.0, r.w - 36.0, 17.0), 11.0, 500, Al::G, bl(0.55));
         }
         self.menu.zones.push((cb, Action::Quitte(a.cle.clone())));
-        let l = self.activites(&a, None);
+        let l: Vec<_> = self.menu.acts.iter().map(|x| x.1.clone()).collect();
         self.menu.vif = l.iter().any(crate::activites::vif);
-        let mut y = r.bottom() - 50.0 - self.haut_activites(cle);
-        for x in l.iter().take(ACTIVITES) {
+        let mut y = r.bottom() - 50.0 - self.haut_activites();
+        for x in &l {
             let c = R::new(r.x + 12.0, y, r.w - 24.0, crate::activites::haut(x));
             if let Some(f) = a.fens.first() { self.menu.zones.push((c, Action::Fenetre(f.h))); }
             self.carte_activite(c, p, &a, x);
@@ -1681,11 +1754,14 @@ impl Ui {
         if *a == Action::Volume { if let Some(v) = self.part_glisse(a) { self.volume(v); } }
         if *a == Action::Luminosite { if let Some(v) = self.part_glisse(a) { let n = (v * 100.0).round().max(1.0) as u8; let mut e = self.rap.lock().unwrap(); if e.luminosite != Some(n) { e.luminosite = Some(n); let _ = self.rapo.send(rapides::Ordre::Luminosite(n)); } } }
         if let Action::VolumeDe(c) = a { if let Some(v) = self.part_glisse(a) { crate::activites::regle(c.clone(), crate::activites::Reglage::Volume(v)); } }
+        if let Action::Regle(i) = a { if let Some(v) = self.part_glisse(a) { self.regle_curseur(*i, v); } }
         self.dessine_menu(true);
     }
+    pub unsafe fn redessine_menu(&mut self) { if self.menu.zone.is_some() { self.dessine_menu(true); } }
     unsafe fn fin_glisse(&mut self, a: Action) {
         self.traine = None;
         let _ = ReleaseCapture();
+        if matches!(a, Action::Regle(_)) { self.fin_curseur(); }
         if a == Action::Position {
             if let Some(v) = self.part_glisse(&a) {
                 let mut m = self.media.lock().unwrap();
@@ -1736,7 +1812,12 @@ impl Ui {
         self.batterie = Some(b);
     }
     pub unsafe fn maj_son(&mut self) {
-        self.maj_batterie(); self.audio.suit(); self.son = self.audio.volume(); }
+        self.maj_batterie();
+        // le volume se lit chaque seconde ; la sortie par défaut, toutes les trois, ou dès qu'elle ne répond plus
+        self.tic_son = self.tic_son.wrapping_add(1);
+        self.son = if self.tic_son % 3 == 1 { None } else { self.audio.volume() };
+        if self.son.is_none() { self.audio.suit(); self.son = self.audio.volume(); }
+    }
     pub fn epingle(&mut self, cle: &str) {
         if !self.cfg_ok { return; }
         let l = self.cfg.epingles.get_or_insert_with(Vec::new);
@@ -1746,6 +1827,11 @@ impl Ui {
     }
     // ---- groupes et déplacement ----
     pub fn groupes(&self) -> Vec<String> { let mut v: Vec<String> = vec![]; for a in &self.ep { if let Some(e) = &a.epingle { if !e.groupe.is_empty() && !v.contains(&e.groupe) { v.push(e.groupe.clone()); } } } v }
+    /// La principale activité de chaque appli du groupe, trois au plus. Sons et notifications restent dans l'aperçu de l'appli.
+    fn activites_groupe(&self, g: &str) -> Vec<(Appli, crate::activites::Act)> {
+        use crate::activites::Act::*;
+        self.membres(g).into_iter().filter_map(|a| self.activites(&a, None).into_iter().find(|x| matches!(x, Media(_) | Appel { .. } | Tel(_) | Avance(..))).map(|x| (a, x))).take(ACTIVITES).collect()
+    }
     fn membres(&self, g: &str) -> Vec<Appli> { self.ep.iter().filter(|a| a.epingle.as_ref().map(|e| e.groupe == g).unwrap_or(false)).cloned().collect() }
     /// Ce que montre la barre : chaque épingle seule, et chaque groupe en une seule case (clé « g:nom »).
     fn cases(&self) -> Vec<Appli> {
@@ -1863,6 +1949,17 @@ impl Ui {
         let px = (32.0 * self.menu.ech).round() as i32;
         self.g.txt(g, R::new(r.x + 18.0, r.y + 8.0, r.w - 36.0, 24.0), 12.5, 600, Al::G, bl(0.75));
         let co = colonnes(m.len());
+        // ce qui se passe dans le groupe, sous les icônes
+        let l = self.menu.acts.clone();
+        self.menu.vif = l.iter().any(|x| crate::activites::vif(&x.1));
+        let mut y = r.y + 34.0 + m.len().div_ceil(co.max(1)) as f32 * 78.0 + 4.0;
+        for (a, x) in &l {
+            let c = R::new(r.x + 12.0, y, r.w - 24.0, crate::activites::haut(x));
+            self.menu.zones.push((c, Action::Clic(Zone::Epinglee(a.cle.clone()))));
+            self.carte_activite(c, p, a, x);
+            y += c.h + 6.0;
+        }
+        let r = R::new(r.x + (r.w - 20.0 - co as f32 * 84.0) / 2.0, r.y, r.w, r.h);
         for (i, a) in m.iter().enumerate() {
             let c = R::new(r.x + 10.0 + (i % co) as f32 * 84.0, r.y + 34.0 + (i / co) as f32 * 78.0, 84.0, 76.0);
             let s = c.has(p.0, p.1);
@@ -1906,7 +2003,7 @@ impl Ui {
             self.barres[i].bande.impose(None);
             self.barres[i].empreinte = 0;
         }
-        let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Recherche, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Presse, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees];
+        let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Recherche, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Presse, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees, Zone::Reglages];
         if let Some(a) = self.ouv.first() { l.push(Zone::Ouverte(a.cle.clone())); }
         {
             use sansfil::{Appareil as A, Genre::*, Reseau as N};
@@ -1977,6 +2074,7 @@ pub unsafe fn glissiere(g: &Gfx, r: R, v: f32, vise: bool, actif: bool) {
     if v > 0.0 { g.rr(R::new(b.x, b.y, (x - b.x).max(e), e), e / 2.0, bl(if actif { 0.95 } else { 0.4 })); }
     if vise { g.rond(x, r.cy(), 9.5, gris(0.0, 0.35)); g.rond(x, r.cy(), 8.0, bl(1.0)); }
 }
+const LECTURE: &str = "Lecture…";
 /// Activités montrées au plus sous les aperçus.
 const ACTIVITES: usize = 3;
 /// Case d'une fenêtre dans l'aperçu : plus il y en a, plus elles sont petites.

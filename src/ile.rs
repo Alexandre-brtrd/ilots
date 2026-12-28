@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const WM_ILE: u32 = WM_APP + 20;
 pub const WM_ILE_TIC: u32 = WM_APP + 21;
 const T_VIE: usize = 1;
-static METRO: Metronome = Metronome::new(WM_ILE_TIC);
+pub static METRO: Metronome = Metronome::new(WM_ILE_TIC);
 /// Place autour de la pilule, pour l'ombre et le rebond.
 const BORD: f32 = 22.0;
 const LARGE: f32 = 400.0;
@@ -57,6 +57,23 @@ enum Geste { Precedent, Pause, Suivant, Va, Appli, Lance(u64), Suspend, Ajoute, 
     Ville, Prend(usize), Position, Notif(u32), Efface(u32), Vide, Autorise, Annonce(&'static str), Choix(&'static str), Taille, Ouverture, Agrandie, Unite, Fond, FondAvance(bool), FondSouris, Galerie }
 /// `fin` : instant d'arrivée. En pause, `reste` garde le temps restant.
 struct Minuteur { fin: Instant, total: Duration, pause: Option<Duration> }
+fn fichier_minuteur() -> std::path::PathBuf { config::dossier().join("minuteur.json") }
+/// Le minuteur survit à un redémarrage d'Îlots.
+fn garde_minuteur(m: &Option<Minuteur>) {
+    match m {
+        Some(m) => config::ecrit_atomique(&fichier_minuteur(), serde_json::json!({ "fin": epoch() + m.reste().as_secs() as i64, "total": m.total.as_secs(), "pause": m.pause.map(|p| p.as_secs()) }).to_string().as_bytes()),
+        None => { let _ = std::fs::remove_file(fichier_minuteur()); }
+    }
+}
+fn reprend_minuteur() -> Option<Minuteur> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fichier_minuteur()).ok()?).ok()?;
+    let total = Duration::from_secs(v["total"].as_u64()?.min(86400));
+    let pause = v["pause"].as_u64().map(|p| Duration::from_secs(p.min(86400)));
+    let reste = v["fin"].as_i64()? - epoch();
+    // terminé pendant l'absence : il sonne tout de suite, sauf s'il est vraiment ancien
+    if pause.is_none() && reste < -600 { let _ = std::fs::remove_file(fichier_minuteur()); return None; }
+    Some(Minuteur { fin: Instant::now() + Duration::from_secs(reste.clamp(0, 86400) as u64), total, pause })
+}
 impl Minuteur { fn reste(&self) -> Duration { self.pause.unwrap_or_else(|| self.fin.saturating_duration_since(Instant::now())) } }
 /// Derniers états connus : seul un changement déclenche un message.
 #[derive(Default)]
@@ -73,13 +90,13 @@ pub struct Ile {
     fonds: Option<(fond::Biblio, Instant)>,
     saisie: Option<String>, retour: isize,
     pub meteo: meteo::Partage, pub mtx: Option<Sender<meteo::Demande>>, pub notifs: notifs::Partage, pub ntx: Option<Sender<notifs::Ordre>>,
-    micro_actif: bool, camera_active: bool, micro_coupe: Option<bool>, pub eveil: bool,
+    reseau_du: Option<Reseau>, haut_vu: i32, vie: u32, fonds_date: Option<std::time::SystemTime>, fonds_vig: Option<(String, Option<(u64, Arc<crate::gfx::Img>)>, Instant)>, micro_actif: bool, camera_active: bool, micro_coupe: Option<bool>, pub eveil: bool,
 }
 impl Ile {
     pub fn new(hwnd: HWND) -> Ile {
         let n = Instant::now();
         Ile { hwnd, s: None, visible: false, ech: 1.0, x: 0, y: 0, l: LARGE + 2.0 * BORD, vue: Vue::Repos, w: 96.0, h: 8.0, vw: 0.0, vh: 0.0, fw: 96.0, fh: 8.0, fondu: n, tic: n,
-            eclair: None, survol: None, sortie: None, souris: (-1.0, -1.0), zones: vec![], minuteur: None, fini: false, vus: Vus::default(), depart: n, battement: 0, page: 0, pos: 0.0, vpos: 0.0, prise: None, roule: (0, None), defile: 0, force: false, fonds: None, saisie: None, retour: 0, meteo: Default::default(), mtx: None, notifs: Default::default(), ntx: None, micro_actif: false, camera_active: false, micro_coupe: None, eveil: false }
+            eclair: None, survol: None, sortie: None, souris: (-1.0, -1.0), zones: vec![], minuteur: None, fini: false, vus: Vus::default(), depart: n, battement: 0, page: 0, pos: 0.0, vpos: 0.0, prise: None, roule: (0, None), defile: 0, force: false, fonds: None, saisie: None, retour: 0, meteo: Default::default(), mtx: None, notifs: Default::default(), ntx: None, reseau_du: None, haut_vu: 0, vie: 0, fonds_date: None, fonds_vig: None, micro_actif: false, camera_active: false, micro_coupe: None, eveil: false }
     }
     fn pilule(&self) -> R { R::new((self.l - self.w) / 2.0, DESSUS, self.w, self.h) }
 }
@@ -110,8 +127,29 @@ unsafe fn en_usage(quoi: &str) -> bool {
     let _ = RegCloseKey(k);
     r
 }
+/// Windows signale les changements du registre de confidentialité : sans signal, rien à relire.
+unsafe fn usage_change() -> bool {
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    thread_local! { static VEILLE: std::cell::Cell<Option<(isize, isize)>> = const { std::cell::Cell::new(None) }; }
+    let arme = |k: HKEY, e: HANDLE| RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_NAME, Some(e), true).is_ok();
+    match VEILLE.get() {
+        Some((k, e)) => {
+            let (k, e) = (HKEY(k as *mut _), HANDLE(e as *mut _));
+            if WaitForSingleObject(e, 0) != WAIT_OBJECT_0 { return false; }
+            arme(k, e);
+            true
+        }
+        None => {
+            let mut k = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore"), None, KEY_READ | KEY_NOTIFY, &mut k).is_err() { return true; }
+            match CreateEventW(None, false, false, None) { Ok(e) if arme(k, e) => VEILLE.set(Some((k.0 as isize, e.0 as isize))), _ => { let _ = RegCloseKey(k); } }
+            true
+        }
+    }
+}
 fn decompte(d: Duration) -> String { let s = (d.as_millis() as u64).div_ceil(1000); if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 
+fn presse_neuve(avant: Option<u64>, c: u64) -> Option<presse::Item> { if avant.is_none() || avant == Some(c) { None } else { presse::tete().1 } }
 impl Ui {
     /// Montre ou retire l'île. `libre` : aucune appli en plein écran ou agrandie sur son écran.
     pub unsafe fn ile_place(&mut self, libre: bool) {
@@ -120,7 +158,7 @@ impl Ui {
         let on = self.cfg.ile && libre;
         let i = &mut self.ile;
         if !on {
-            if i.visible { i.visible = false; i.s = None; i.zones.clear(); i.vue = Vue::Repos; i.survol = None; i.eclair = None; i.saisie = None; i.prise = None; i.page = 0; i.pos = 0.0; METRO.arrete(); let _ = KillTimer(Some(i.hwnd), T_VIE); let _ = ShowWindow(i.hwnd, SW_HIDE); }
+            if i.visible { i.visible = false; i.vie = 0; i.s = None; i.zones.clear(); i.vue = Vue::Repos; i.survol = None; i.eclair = None; i.saisie = None; i.prise = None; i.page = 0; i.pos = 0.0; METRO.arrete(); let _ = KillTimer(Some(i.hwnd), T_VIE); let _ = ShowWindow(i.hwnd, SW_HIDE); }
             return;
         }
         let pw = (i.l * ech).round() as i32;
@@ -172,8 +210,11 @@ impl Ui {
             METRO.lance(i.hwnd);
         }
         // au repos, plus rien ne tourne
-        if vue == Vue::Repos && i.survol.is_none() { let _ = KillTimer(Some(i.hwnd), T_VIE); } else { SetTimer(Some(i.hwnd), T_VIE, 80, None); }
+        if vue == Vue::Repos && i.survol.is_none() { i.vie = 0; let _ = KillTimer(Some(i.hwnd), T_VIE); } else { let vite = joue || vue != Vue::Compact || i.survol.is_some() || i.sortie.is_some() || i.eclair.is_some(); let v = if vite { 80 } else { 500 }; if i.vie != v { i.vie = v; SetTimer(Some(i.hwnd), T_VIE, v, None); } }
     }
+    pub fn ile_reprend(&mut self) { self.ile.minuteur = reprend_minuteur(); }
+    /// Prévient de ce qu'Îlots a dû abandonner, plutôt que de le dire seulement au journal.
+    pub unsafe fn ile_previent(&mut self, titre: &str, detail: &str) { self.ile_annonce(Signe::Fini, titre, detail, None, 6.0); }
     unsafe fn ile_annonce(&mut self, signe: Signe, titre: &str, detail: &str, image: Option<(u64, Arc<Img>)>, duree: f32) {
         if !self.ile.visible || self.cfg.ile_silences.iter().any(|s| s == signe.cle()) { return; }
         // ouverte, l'île montre déjà tout ; et rien ne recouvre un minuteur qui sonne
@@ -199,6 +240,7 @@ impl Ui {
     pub unsafe fn ile_seconde(&mut self, n: u32) {
         if self.ile.minuteur.as_ref().map(|m| m.pause.is_none() && m.reste().is_zero()).unwrap_or(false) {
             self.ile.minuteur = None;
+            garde_minuteur(&None);
             self.ile.fini = true;
             let f = hs(&format!("{}\\Media\\Alarm01.wav", std::env::var("WINDIR").unwrap_or("C:\\Windows".into())));
             let _ = PlaySoundW(&f, None, SND_FILENAME | SND_ASYNC);
@@ -206,7 +248,7 @@ impl Ui {
             if !self.ile.visible { self.ile.fini = false; }
         }
         if !self.ile.visible { return; }
-        if n % 3 == 0 { self.ile.micro_actif = en_usage("microphone"); self.ile.camera_active = en_usage("webcam"); }
+        if n % 3 == 0 && usage_change() { self.ile.micro_actif = en_usage("microphone"); self.ile.camera_active = en_usage("webcam"); }
         let neuf = self.ile.depart.elapsed().as_secs() < 6;
         // volume changé ailleurs (casque, appli, molette)
         let son = self.son;
@@ -220,7 +262,10 @@ impl Ui {
             } else if let Some(p) = p { if !b.secteur { for seuil in [20, 10, 5] { if p > seuil && b.pct <= seuil { self.ile_annonce(Signe::Batterie(b.pct, false), "Batterie faible", &format!("{} % restants", b.pct), None, 5.0); } } } }
         }
         let r = self.perf.lock().unwrap().reseau;
-        let a = self.ile.vus.reseau.replace(r);
+        let mut a = self.ile.vus.reseau.replace(r);
+        // le nom du réseau est relu d'abord ; l'annonce part à la seconde suivante
+        if a.is_some() && a != Some(r) && !neuf { let _ = self.rapo.send(crate::rapides::Ordre::Lit); self.ile.reseau_du = a; a = None; }
+        else if let Some(x) = self.ile.reseau_du.take() { a = Some(x); }
         if a.is_some() && a != Some(r) && !neuf {
             let nom = self.rap.lock().unwrap().reseau.clone();
             let (t, d) = match r { Reseau::Aucun => ("Hors ligne", String::new()), Reseau::Cable => ("Connecté", "Câble réseau".into()), _ => ("Connecté", if nom.is_empty() { "Wi-Fi".into() } else { nom }) };
@@ -241,10 +286,10 @@ impl Ui {
             let im = m.pochette.clone();
             self.ile_annonce(Signe::Musique, &m.titre, &m.artiste, im, 2.8);
         }
-        let (c, item) = presse::tete();
+        let c = presse::courant();
         let avant = self.ile.vus.copie.replace(c);
-        if let Some(i) = item.filter(|_| avant.is_some() && avant != Some(c)) {
-            let im = i.mini.map(|m| (graine(&format!("ilec{}", i.id)), Arc::new(m)));
+        if let Some(i) = presse_neuve(avant, c) {
+            let im = i.mini.map(|m| (graine(&format!("ilec{}", i.id)), m));
             self.ile_annonce(Signe::Copie, "Copié", &i.titre, im, 1.5);
         }
         let n = self.ile.notifs.lock().unwrap().neuves.drain(..).max_by_key(|n| (n.quand, n.id));
@@ -359,7 +404,7 @@ impl Ui {
         let avant = self.ile.zones.iter().position(|z| z.0.has(self.ile.souris.0, self.ile.souris.1));
         if self.ile_pointe() {
             self.ile.sortie = None;
-            if self.ile.survol.is_none() { self.ile.survol = Some(Instant::now()); SetTimer(Some(self.ile.hwnd), T_VIE, 80, None); }
+            if self.ile.survol.is_none() { self.ile.survol = Some(Instant::now()); self.ile.vie = 80; SetTimer(Some(self.ile.hwnd), T_VIE, 80, None); }
         }
         if let Some((x0, p0, b)) = self.ile.prise {
             let dx = self.ile.souris.0 - x0;
@@ -388,6 +433,7 @@ impl Ui {
         let (x, y) = self.ile.souris;
         let Some((r, g)) = self.ile.zones.iter().rev().find(|z| z.0.has(x, y)).cloned() else { return Suite::Rien };
         let mut suite = Suite::Rien;
+        let minut = matches!(g, Geste::Lance(_) | Geste::Suspend | Geste::Ajoute | Geste::Arrete);
         match g {
             Geste::Precedent => { let _ = self.ordres.send(Ordre::Precedent); }
             Geste::Suivant => { let _ = self.ordres.send(Ordre::Suivant); }
@@ -398,7 +444,7 @@ impl Ui {
                 let n = applis::radical(&id).to_lowercase();
                 if let Some(f) = self.ep.iter().chain(&self.ouv).flat_map(|a| &a.fens).find(|f| f.aumid.eq_ignore_ascii_case(&id) || applis::radical(&f.exe).to_lowercase() == n) { applis::active(applis::hw(f.h)); }
             }
-            Geste::Lance(m) => { let d = Duration::from_secs(m * 60); self.ile.minuteur = Some(Minuteur { fin: Instant::now() + d, total: d, pause: None }); }
+            Geste::Lance(m) => { let d = Duration::from_secs(m.min(600) * 60); self.ile.minuteur = Some(Minuteur { fin: Instant::now() + d, total: d, pause: None }); }
             Geste::Suspend => if let Some(m) = &mut self.ile.minuteur { match m.pause.take() { Some(r) => m.fin = Instant::now() + r, None => m.pause = Some(m.reste()) } },
             Geste::Ajoute => if let Some(m) = &mut self.ile.minuteur { let d = Duration::from_secs(60); m.total += d; m.fin += d; if let Some(p) = &mut m.pause { *p += d; } },
             Geste::Arrete => self.ile.minuteur = None,
@@ -436,6 +482,7 @@ impl Ui {
             }
             Geste::Bouton(_) => suite = Suite::Capture,
         }
+        if minut { garde_minuteur(&self.ile.minuteur); }
         // on s'en va ailleurs : l'île se referme
         if matches!(suite, Suite::Capture | Suite::Verrou | Suite::Claude | Suite::Lance(_) | Suite::Galerie) { self.ile.survol = None; self.ile.sortie = Some(Instant::now() - Duration::from_secs(1)); }
         self.ile_vise();
@@ -452,6 +499,7 @@ impl Ui {
         i.tic = Instant::now();
         // ressort : un léger dépassement à l'ouverture, presque aucun à la fermeture
         let (k, c) = if i.fh * i.fw >= i.h * i.w { (340.0, 27.0) } else { (300.0, 33.0) };
+        if !anime() { i.w = i.fw; i.h = i.fh; i.vw = 0.0; i.vh = 0.0; if i.prise.is_none() { i.pos = i.page as f32; i.vpos = 0.0; } dt = 0.0; }
         while dt > 0.0 {
             let d = dt.min(0.004);
             i.vw += ((i.fw - i.w) * k - i.vw * c) * d; i.w += i.vw * d;
@@ -469,7 +517,10 @@ impl Ui {
         let Some(mut s) = self.ile.s.take() else { return };
         let r = self.ile.pilule();
         let ray = (r.h / 2.0).min(30.0);
-        self.g.debut(&s, self.ile.ech);
+        // seules les lignes où l'île se trouve, ou se trouvait, sont redessinées et envoyées
+        let ici = ((r.bottom() + 18.0) * self.ile.ech).ceil() as i32;
+        let haut = ici.max(std::mem::replace(&mut self.ile.haut_vu, ici));
+        self.g.debut_haut(&s, self.ile.ech, haut);
         // presque invisible, mais Windows l'attrape : la souris poussée tout en haut de l'écran compte aussi
         self.g.rr(R::new(r.x, 0.0, r.w, DESSUS + 8.0), 2.0, gris(0.0, 0.012));
         if r.h > 14.0 { for k in 1..=5 { let k = k as f32; self.g.rr(R::new(r.x - k * 1.6, r.y - k * 0.6, r.w + k * 3.2, r.h + k * 2.6), ray + k * 1.6, gris(0.0, 0.055)); } }
@@ -484,7 +535,7 @@ impl Ui {
         self.g.derogne();
         self.g.fondu = 1.0;
         self.g.fin(&mut s);
-        s.montre(self.ile.x, self.ile.y, 255);
+        s.montre_haut(self.ile.x, self.ile.y, haut);
         self.ile.s = Some(s);
     }
     unsafe fn ondes(&mut self, x: f32, y: f32, joue: bool) {
@@ -695,7 +746,12 @@ impl Ui {
     unsafe fn page_fond(&mut self, r: R) {
         let p = self.ile.souris;
         let (x0, w) = (r.x + 18.0, r.w - 36.0);
-        if self.ile.fonds.as_ref().map(|f| f.1.elapsed().as_millis() > 900).unwrap_or(true) { self.ile.fonds = Some((fond::Biblio::lit(), Instant::now())); }
+        // relue seulement si elle a changé sur le disque
+        if self.ile.fonds.as_ref().map(|f| f.1.elapsed().as_millis() > 900).unwrap_or(true) {
+            let d = std::fs::metadata(config::dossier().join("fonds.json")).and_then(|m| m.modified()).ok();
+            if self.ile.fonds.is_none() || d != self.ile.fonds_date { self.ile.fonds = Some((fond::Biblio::lit(), Instant::now())); self.ile.fonds_date = d; self.ile.fonds_vig = None; }
+            else if let Some(f) = &mut self.ile.fonds { f.1 = Instant::now(); }
+        }
         let (nom, chemin) = { let b = &self.ile.fonds.as_ref().unwrap().0; b.fond(&b.choix).map(|f| (f.nom.clone(), f.chemin.clone())).unwrap_or_default() };
         let on = self.cfg.fond;
         self.g.txt("Fond animé", R::new(x0, r.y + 12.0, 200.0, 24.0), 14.5, 650, Al::G, bl(0.98));
@@ -704,7 +760,8 @@ impl Ui {
         self.g.rond(if on { c.right() - 11.5 } else { c.x + 11.5 }, c.cy(), 8.0, if on { gris(0.04, 1.0) } else { bl(0.92) });
         self.ile.zones.push((R::new(c.x - 6.0, c.y - 6.0, c.w + 12.0, c.h + 12.0), Geste::Fond));
         let v = R::new(x0, r.y + 48.0, 144.0, 81.0);
-        match fond::vignette(&chemin) { Some(i) => self.g.image(graine_px(&i.px) ^ 7, &i, v, if on { 1.0 } else { 0.4 }), None => self.g.rr(v, 6.0, bl(0.08)) }
+        if self.ile.fonds_vig.as_ref().map(|f| f.0 != chemin || (f.1.is_none() && f.2.elapsed().as_millis() > 900)).unwrap_or(true) { let i = fond::vignette(&chemin).map(|i| (graine_px(&i.px) ^ 7, Arc::new(i))); self.ile.fonds_vig = Some((chemin.clone(), i, Instant::now())); }
+        match self.ile.fonds_vig.as_ref().and_then(|f| f.1.clone()) { Some((k, i)) => self.g.image(k, &i, v, if on { 1.0 } else { 0.4 }), None => self.g.rr(v, 6.0, bl(0.08)) }
         self.g.bord(v.inset(-0.5), 4.0, bl(0.18), 1.0);
         let tx = x0 + 158.0;
         self.g.txt(&nom, R::new(tx, r.y + 46.0, w - 158.0, 22.0), 13.5, 600, Al::G, bl(0.96));

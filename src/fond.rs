@@ -96,7 +96,13 @@ fn ext(p: &str) -> String { std::path::Path::new(p).extension().map(|e| e.to_str
 pub fn reconnu(p: &str) -> bool { let e = ext(p); VIDEOS.contains(&e.as_str()) || IMAGES.contains(&e.as_str()) || e == "hlsl" }
 impl Biblio {
     pub fn lit() -> Biblio {
-        let mut b: Biblio = match std::fs::read_to_string(dossier().join("fonds.json")) { Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| { journal(&format!("fonds.json illisible : {e}")); Biblio::default() }), Err(_) => Biblio::default() };
+        let p = dossier().join("fonds.json");
+        let mut b: Biblio = match crate::config::lit_fichier(&p) {
+            // la bibliothèque abîmée est mise de côté, pas écrasée
+            Ok(Some(s)) => serde_json::from_str(&s).unwrap_or_else(|e| { journal(&format!("fonds.json illisible, gardé sous fonds.illisible.json : {e}")); let _ = std::fs::rename(&p, p.with_file_name("fonds.illisible.json")); Biblio::default() }),
+            Ok(None) => Biblio::default(),
+            Err(e) => { journal(&format!("fonds.json occupé : {e}")); Biblio::default() }
+        };
         // 60 images par seconde par défaut depuis la 0.11
         if b.version < 1 { b.version = 1; if b.images_s == 30 { b.images_s = 60; } }
         for (i, (c, n)) in ASCII.iter().map(|a| (a.cle, a.nom)).chain(SCENES).enumerate() { let c = format!("scene:{c}"); if !b.liste.iter().any(|f| f.chemin == c) { let i = i.min(b.liste.len()); b.liste.insert(i, Fond { chemin: c, nom: n.to_string(), ondes: false, parallaxe: false, ..Default::default() }); } }
@@ -136,15 +142,23 @@ pub fn vignette(c: &str) -> Option<Img> { let px = std::fs::read(fichier_vignett
 pub const WM_FOND: u32 = WM_APP + 22;
 pub const CLASSE: PCWSTR = w!("IlotsFond");
 /// Ordres envoyés au processus des fonds.
-pub const ACTIVE: usize = 1; pub const ARRETE: usize = 2; pub const SUIVANT: usize = 3; pub const PRECEDENT: usize = 4; pub const GALERIE: usize = 5; pub const ETAT: usize = 6; pub const SOURIS: usize = 7; pub const REPEINT: usize = 8;
+pub const ACTIVE: usize = 1; pub const ARRETE: usize = 2; pub const SUIVANT: usize = 3; pub const PRECEDENT: usize = 4; pub const GALERIE: usize = 5; pub const ETAT: usize = 6; pub const SOURIS: usize = 7; pub const REPEINT: usize = 8; pub const DEPOSE: usize = 9; pub const REGARDE: usize = 10;
+/// Envoyé chaque seconde à Îlots : pause, et images par seconde.
+pub const WM_FOND_ETAT: u32 = WM_APP + 24;
+/// Fichiers reçus d'Îlots, ouverts juste après avoir répondu.
+static RECUS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// Processus des fonds, pour que les mesures sachent qui compter.
 pub static PID: AtomicU32 = AtomicU32::new(0);
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Cout { pub cpu: f32, pub ram: u64, pub gpu: f32, pub images_s: u32, pub pause: u8 }
 #[derive(Default)]
-pub struct Lien { proc: HANDLE, chutes: Vec<Instant>, avant: Option<(u64, Instant)>, pub cout: Cout, attendu: bool, muet: u32 }
+pub struct Lien { proc: HANDLE, chutes: Vec<Instant>, avant: Option<(u64, Instant)>, pub cout: Cout, attendu: bool, muet: u32, /// Il s'est bloqué : le prochain lancement, et lui seul, décode les vidéos sans la carte graphique.
+    prudent: bool }
 unsafe fn lui() -> Option<HWND> { FindWindowW(CLASSE, None).ok().filter(|h| !h.is_invalid()) }
-pub unsafe fn envoie(o: usize) { if let Some(h) = lui() { let _ = PostMessageW(Some(h), WM_FOND, WPARAM(o), LPARAM(0)); } }
+pub unsafe fn envoie(o: usize) { if let Some(h) = lui() {
+    // la galerie s'ouvre devant : c'est nous qui avons reçu le clic, on lui cède ce droit
+    if o == GALERIE { let _ = AllowSetForegroundWindow(PID.load(Relaxed)); }
+    let _ = PostMessageW(Some(h), WM_FOND, WPARAM(o), LPARAM(0)); } }
 impl Lien {
     unsafe fn vivant(&self) -> bool { !self.proc.is_invalid() && WaitForSingleObject(self.proc, 0) == WAIT_TIMEOUT }
     /// Démarre le processus s'il ne tourne pas ; sinon lui passe l'ordre.
@@ -161,12 +175,18 @@ impl Lien {
         let mut c: Vec<u16> = c.encode_utf16().chain([0]).collect();
         let s = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut p = PROCESS_INFORMATION::default();
-        match CreateProcessW(None, Some(PWSTR(c.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &s, &mut p) {
+        self.muet = 0;
+        if self.prudent { std::env::set_var("ILOTS_SANS_CARTE", "1"); }
+        let r = CreateProcessW(None, Some(PWSTR(c.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &s, &mut p);
+        if std::mem::take(&mut self.prudent) { std::env::remove_var("ILOTS_SANS_CARTE"); }
+        match r {
             Ok(()) => { let _ = CloseHandle(p.hThread); self.proc = p.hProcess; PID.store(p.dwProcessId, Relaxed); self.attendu = true; }
             Err(e) => journal(&format!("fonds animés impossibles à lancer : {e}")),
         }
     }
     unsafe fn oublie(&mut self) { if !self.proc.is_invalid() { let _ = CloseHandle(self.proc); } self.proc = HANDLE::default(); PID.store(0, Relaxed); self.avant = None; self.cout = Cout::default(); }
+    /// Il a donné signe de vie.
+    pub fn nouvelles(&mut self, pause: u8, images_s: u32) { self.muet = 0; self.cout.pause = pause; self.cout.images_s = images_s; }
     pub unsafe fn arrete(&mut self) { self.attendu = false; envoie(ARRETE); }
     /// Chaque seconde. Rend false s'il vaut mieux renoncer : le processus tombe à répétition.
     pub unsafe fn veille(&mut self, voulu: bool) -> bool {
@@ -182,9 +202,9 @@ impl Lien {
             use windows::Win32::System::ProcessStatus::*;
             let mut m = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
             if K32GetProcessMemoryInfo(self.proc, &mut m as *mut _ as _, m.cb).as_bool() { self.cout.ram = if m.PrivateUsage > 0 { m.PrivateUsage } else { m.WorkingSetSize } as u64; }
-            if let Some(h) = lui() { let mut r = 0usize; if SendMessageTimeoutW(h, WM_FOND, WPARAM(ETAT), LPARAM(0), SMTO_ABORTIFHUNG, 60, Some(&mut r)).0 != 0 { self.muet = 0; self.cout.pause = (r & 255) as u8; self.cout.images_s = (r >> 8 & 0xFFFF) as u32; } else { self.muet += 1; } }
+            self.muet += 1;
             // il ne répond plus depuis longtemps : on l'arrête, il sera relancé
-            if self.muet >= 25 { self.muet = 0; journal("fonds animés : le processus ne répond plus, relance"); std::env::set_var("ILOTS_SANS_CARTE", "1"); let _ = TerminateProcess(self.proc, 1); }
+            if self.muet >= 25 { self.muet = 0; journal("fonds animés : le processus ne répond plus, relance"); self.prudent = true; let _ = TerminateProcess(self.proc, 1); }
             return true;
         }
         let tombe = self.attendu && !self.proc.is_invalid();
@@ -208,7 +228,7 @@ pub struct Tampon { scene: Option<Tex>, grille: Option<Grille> }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct CsteA { grid: [f32; 2], aspect: f32, t: f32, n: f32, i: f32, halo: f32, cols: f32, c: [[f32; 4]; 3], teinte: [f32; 4], res: [f32; 2], dir: [f32; 2], premier: f32, vide: [f32; 3] }
-struct Tex { srv: ID3D11ShaderResourceView, tex: ID3D11Texture2D, w: u32, h: u32 }
+struct Tex { srv: ID3D11ShaderResourceView, tex: ID3D11Texture2D, w: u32, h: u32, cible: std::cell::OnceCell<ID3D11RenderTargetView> }
 enum Genre {
     Scene(ID3D11PixelShader),
     Ascii(ID3D11PixelShader, &'static Ascii),
@@ -217,7 +237,7 @@ enum Genre {
     Video { m: IMFMediaEngine, evt: Rc<Evt>, _n: IMFMediaEngineNotify },
 }
 struct Evt { /// Dernière image reçue (temps réel de la source), et image en mémoire quand la carte graphique ne décode pas.
-    vue: std::cell::Cell<f64>, bmp: Option<RefCell<Option<IWICBitmap>>>, ne: Instant, muet: bool, fin: std::cell::Cell<Option<Instant>>, pret: std::cell::Cell<bool>, erreur: std::cell::Cell<u32> }
+    vue: std::cell::Cell<f64>, instant: std::cell::Cell<f64>, bmp: Option<RefCell<Option<IWICBitmap>>>, ne: Instant, muet: bool, fin: std::cell::Cell<Option<Instant>>, pret: std::cell::Cell<bool>, erreur: std::cell::Cell<u32> }
 pub struct Source { pub chemin: String, g: Genre, tex: Option<Tex>, arretee: bool, t: f64, /// Temps réel écoulé, dernière image ASCII comptée, et instant qu'elle montre.
     mur: f64, pas: f64, fige: f64, neuve: bool, vit: f32, vol: f32, vue: bool }
 /// Sans cet arrêt explicite, Windows garde le décodeur et ses images en mémoire.
@@ -231,8 +251,9 @@ impl IMFMediaEngineNotify_Impl for Ecoute_Impl { fn EventNotify(&self, e: u32, a
 pub struct Moteur {
     d: ID3D11Device, c: ID3D11DeviceContext, vs: ID3D11VertexShader, fin: ID3D11PixelShader, cb: ID3D11Buffer, cba: ID3D11Buffer, flou: ID3D11PixelShader, ecrit: ID3D11PixelShader, ech: ID3D11SamplerState,
     mgr: Option<IMFDXGIDeviceManager>, wic: IWICImagingFactory, /// Ouvrir les vidéos sans leur son.
-    pub muet: bool, pub ascii_s: u32, /// Vidéos qui se figent avec la carte graphique : décodées par le processeur.
-    sans_carte: Vec<String>, files: Vec<(String, std::sync::Arc<std::sync::Mutex<Vec<(u32, u32)>>>)>,
+    pub muet: bool, pub ascii_s: u32, /// Plus grand écran, en pixels.
+    ecran: (u32, u32), /// Vidéos qui se figent avec la carte graphique : décodées par le processeur.
+    sans_carte: Vec<String>, gels: Vec<(String, Instant)>, files: Vec<(String, std::sync::Arc<std::sync::Mutex<Vec<(u32, u32)>>>)>,
 }
 /// Compilation gardée sur le disque : les grosses scènes demandent quelques secondes la première fois.
 unsafe fn compile_garde(code: &str, entree: PCSTR, cible: PCSTR) -> std::result::Result<Vec<u8>, String> {
@@ -253,7 +274,7 @@ unsafe fn compile(code: &str, entree: PCSTR, cible: PCSTR, niveau: u32) -> std::
 }
 const BASE: &str = include_str!("fond.hlsl");
 /// Habillage d'un fond écrit en HLSL : il ne fournit que `float3 fond(uv, p, t, m)`.
-fn habille(corps: &str) -> String { format!("{BASE}\n#line 1\n{corps}\nfloat4 ps(V v) : SV_Target {{ float r = res.x / res.y; return float4(max(fond(v.uv, float2(v.uv.x * r, v.uv.y), t, float2(souris.x * r, souris.y)), 0), 1); }}") }
+fn habille(corps: &str) -> String { format!("{BASE}\n#line 1\n{corps}\nfloat4 ps(V v) : SV_Target {{ float r = res.x / res.y; return float4(max(fond(v.uv, float2(v.uv.x * r, v.uv.y), t, float2(souris.x * r, souris.y)), 0) + (hach(v.pos.xy) - 0.5) / 255, 1); }}") }
 fn code_scene(n: &str) -> Option<&'static str> { morceau(include_str!("fond_scenes.hlsl"), n) }
 const ASCII_BASE: &str = include_str!("ascii_base.hlsl");
 fn code_ascii(n: &str) -> Option<String> { let s = include_str!("ascii.hlsl"); Some(format!("{ASCII_BASE}\n{}\n{}\nfloat4 ps(E e) : SV_Target {{ ici = e.pos.xy; o = 0; dessin(); return o; }}", morceau(s, "commun")?, morceau(s, n)?)) }
@@ -305,7 +326,7 @@ impl Moteur {
         d.CreatePixelShader(&f, None, Some(&mut fin))?;
         d.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: std::mem::size_of::<Cste>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut cb))?;
         d.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: D3D11_TEXTURE_ADDRESS_CLAMP, AddressV: D3D11_TEXTURE_ADDRESS_CLAMP, AddressW: D3D11_TEXTURE_ADDRESS_CLAMP, MaxLOD: f32::MAX, ..Default::default() }, Some(&mut ech))?;
-        Ok(Moteur { vs: vs.unwrap(), fin: fin.unwrap(), cb: cb.unwrap(), cba: cba.unwrap(), flou: flou.unwrap(), ecrit: ecrit.unwrap(), ech: ech.unwrap(), mgr, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?, d, c, muet: true, ascii_s: 60, sans_carte: vec![], files: vec![] })
+        Ok(Moteur { vs: vs.unwrap(), fin: fin.unwrap(), cb: cb.unwrap(), cba: cba.unwrap(), flou: flou.unwrap(), ecrit: ecrit.unwrap(), ech: ech.unwrap(), mgr, wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?, d, c, muet: true, ascii_s: 60, ecran: (3840, 2160), sans_carte: vec![], gels: vec![], files: vec![] })
     }
     unsafe fn texture(&self, w: u32, h: u32, px: Option<&[u8]>) -> Result<Tex> {
         let de = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT, BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32, ..Default::default() };
@@ -314,7 +335,7 @@ impl Moteur {
         self.d.CreateTexture2D(&de, i.as_ref().map(|i| i as *const _), Some(&mut t))?;
         let t = t.unwrap();
         self.d.CreateShaderResourceView(&t, None, Some(&mut s))?;
-        Ok(Tex { srv: s.unwrap(), tex: t, w, h })
+        Ok(Tex { srv: s.unwrap(), tex: t, w, h, cible: Default::default() })
     }
     pub unsafe fn ouvre(&mut self, f: &Fond) -> std::result::Result<Source, String> {
         let s = |g, tex| Source { chemin: f.chemin.clone(), g, tex, arretee: false, t: 0.0, mur: 0.0, pas: -1.0, fige: 0.0, neuve: true, vit: -1.0, vol: -1.0, vue: false };
@@ -369,7 +390,7 @@ impl Moteur {
             let _ = m.SetAutoPlay(true);
             m.SetSource(&BSTR::from(&f.chemin))?;
             let _ = m.Load();
-            let evt = Rc::new(Evt { vue: Default::default(), bmp: sans.then(Default::default), ne: Instant::now(), muet: self.muet, fin: Default::default(), pret: Default::default(), erreur: Default::default() });
+            let evt = Rc::new(Evt { vue: Default::default(), instant: std::cell::Cell::new(-1.0), bmp: sans.then(Default::default), ne: Instant::now(), muet: self.muet, fin: Default::default(), pret: Default::default(), erreur: Default::default() });
             Ok(s(Genre::Video { m, evt, _n: n }, None))
         })();
         let r = r.map_err(|x| { journal(&format!("vidéo illisible {} : {x}", f.chemin)); "Lecture vidéo indisponible sur ce PC".to_string() })?;
@@ -410,11 +431,16 @@ impl Moteur {
                     // finie et restée figée : la boucle de Windows n'a pas pris, on rouvre
                     if evt.fin.get().map(|t| t.elapsed().as_millis() > 700).unwrap_or(false) { return Err(RELANCE.into()); }
                     // une vidéo qui joue donne une image au moins toutes les quelques secondes
-                    if s.tex.is_some() && s.mur - evt.vue.get() >= 4.0 {
+                    let t = s.mur - evt.vue.get();
+                    // le temps avance encore : sans doute une image fixe dans la vidéo, on patiente davantage
+                    if s.tex.is_some() && (t >= 12.0 || (t >= 4.0 && (m.GetCurrentTime() - evt.instant.replace(m.GetCurrentTime())).abs() < 0.001)) {
                         let rapide = evt.bmp.is_none();
-                        journal(&format!("vidéo figée à {:.1} s sur {:.1} (prête {}, réseau {}, en pause {}, finie {}) : relance {}", m.GetCurrentTime(), m.GetDuration(), m.GetReadyState(), m.GetNetworkState(), m.IsPaused().as_bool(), m.IsEnded().as_bool(), if rapide { "sans la carte graphique" } else { "abandonnée" }));
+                        // un gel isolé (réveil, pilote) ne condamne pas la carte graphique ; deux en cinq minutes, si
+                        let recidive = self.gels.iter().any(|g| g.0 == s.chemin && g.1.elapsed().as_secs() < 300);
+                        self.gels.retain(|g| g.0 != s.chemin); self.gels.push((s.chemin.clone(), Instant::now()));
+                        journal(&format!("vidéo figée à {:.1} s sur {:.1} (prête {}, réseau {}, en pause {}, finie {}) : relance {}", m.GetCurrentTime(), m.GetDuration(), m.GetReadyState(), m.GetNetworkState(), m.IsPaused().as_bool(), m.IsEnded().as_bool(), if !rapide { "abandonnée" } else if recidive { "sans la carte graphique" } else { "simple" }));
                         if !rapide { return Err("Cette vidéo se fige sur ce PC".into()); }
-                        self.sans_carte.push(s.chemin.clone());
+                        if recidive && !self.sans_carte.contains(&s.chemin) { self.sans_carte.push(s.chemin.clone()); }
                         return Err(RELANCE.into());
                     }
                     return Ok(premiere && s.tex.is_some());
@@ -425,8 +451,9 @@ impl Moteur {
                     let (mut w, mut h) = (0, 0);
                     m.GetNativeVideoSize(Some(&mut w), Some(&mut h)).map_err(|e| e.message())?;
                     if w == 0 || h == 0 { return Err("Ce fichier ne contient pas d'image".into()); }
-                    // au-delà de 4K, l'écran n'y gagne rien
-                    let k = (if evt.bmp.is_some() { 1920.0 } else { 3840.0 } / w.max(h) as f32).min(1.0);
+                    // plus grande que l'écran, elle n'apporte rien et coûte à chaque image
+                    let (sw, sh) = if evt.bmp.is_some() { (1920, 1080) } else { self.ecran };
+                    let k = (sw as f32 / w as f32).max(sh as f32 / h as f32).min(1.0);
                     journal(&format!("vidéo {w}×{h}, {:.1} s, décodée par {}", m.GetDuration(), if evt.bmp.is_some() { "le processeur" } else { "la carte graphique" }));
                     s.tex = Some(self.texture((w as f32 * k) as u32, (h as f32 * k) as u32, None).map_err(|e| e.message())?);
                 }
@@ -489,11 +516,16 @@ impl Moteur {
         } }
         self.texture((w * NB_GLYPHES) as u32, h as u32, Some(&px))
     }
+    /// Vue de rendu d'une texture, créée une seule fois.
+    unsafe fn vue(&self, t: &Tex) -> Result<ID3D11RenderTargetView> { if let Some(v) = t.cible.get() { return Ok(v.clone()); } let v = self.rtv(&t.tex)?; let _ = t.cible.set(v.clone()); Ok(v) }
     unsafe fn rtv(&self, t: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView> { let mut r = None; self.d.CreateRenderTargetView(t, None, Some(&mut r))?; Ok(r.unwrap()) }
     /// Dessine un fond dans une cible de w × h. Rend false s'il n'y a encore rien à montrer.
     unsafe fn dessine(&self, s: &Source, f: &Fond, cible: &ID3D11RenderTargetView, tampon: &mut Tampon, w: u32, h: u32, so: &Souris, o: (f32, f32)) -> Result<bool> {
         let mut k = Cste { res: [w as f32, h as f32], t: (s.t % 36000.0) as f32, force: f.force, ..Default::default() };
         k.souris = [so.x, so.y, so.la, 0.0];
+        // seuls comptent les effets qui bougent en ce moment : au repos, on dessine droit dans la fenêtre
+        let eff = [f.parallaxe, f.ondes && so.gouttes.iter().any(|g| g[3] > 0.0), f.halo && so.la > 0.003, f.trainee && so.queue.iter().any(|x| x[2] > 0.0 && x[2] < 1.0)];
+        let nu = !eff.contains(&true) && f.lumiere == 1.0 && f.saturation == 1.0 && f.flou == 0.0;
         let te = TEINTES[f.teinte.min(TEINTES.len() - 1)];
         k.teinte = [te[0], te[1], te[2], 1.0];
         let (srv, sw, sh) = match &s.g {
@@ -508,7 +540,7 @@ impl Moteur {
                 let (g, t) = (tampon.grille.as_mut().unwrap(), tampon.scene.as_ref().unwrap());
                 let instant = if s.pas >= 0.0 { s.fige } else { s.t };
                 // aucun effet ni réglage par-dessus : on écrit droit dans la fenêtre, une passe plein écran de moins
-                let direct = !(f.parallaxe || f.ondes || f.halo || f.trainee) && f.lumiere == 1.0 && f.saturation == 1.0;
+                let direct = nu;
                 let c4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
                 let te = TEINTES[f.teinte.min(TEINTES.len() - 1)];
                 let mut q = CsteA { grid: [g.w as f32, g.h as f32], aspect: w as f32 / h as f32, t: ((instant + 20.0) % 240.0) as f32, n: 30.0, i: f.intensite, halo: a.halo, cols: NB_GLYPHES as f32, c: a.c.map(c4), teinte: [te[0], te[1], te[2], if f.teinte > 0 { 1.0 } else { 0.0 }], res: [w as f32, h as f32], dir: [1.0, 0.0], premier: 1.0, vide: [0.0; 3] };
@@ -518,24 +550,25 @@ impl Moteur {
                 g.fait = if direct { [-1.0; 3] } else { cle };
                 if refait {
                 self.c.UpdateSubresource(&self.cba, 0, None, &q as *const _ as _, 0, 0);
-                self.passe(&self.rtv(&g.sim.tex)?, g.w, g.h, ps, &[], &k);
-                self.passe(&self.rtv(&g.a.tex)?, g.w, g.h, &self.flou, &[&g.sim.srv], &k);
+                self.passe(&self.vue(&g.sim)?, g.w, g.h, ps, &[], &k);
+                self.passe(&self.vue(&g.a)?, g.w, g.h, &self.flou, &[&g.sim.srv], &k);
                 q.dir = [0.0, 0.7]; q.premier = 0.0;
                 self.c.UpdateSubresource(&self.cba, 0, None, &q as *const _ as _, 0, 0);
-                self.passe(&self.rtv(&g.b.tex)?, g.w, g.h, &self.flou, &[&g.a.srv], &k);
+                self.passe(&self.vue(&g.b)?, g.w, g.h, &self.flou, &[&g.a.srv], &k);
                 if direct { self.passe(cible, w, h, &self.ecrit, &[&g.sim.srv, &g.b.srv, &g.glyphes.srv], &k); self.c.PSSetShaderResources(0, Some(&[None, None, None])); return Ok(true); }
-                self.passe(&self.rtv(&t.tex)?, w, h, &self.ecrit, &[&g.sim.srv, &g.b.srv, &g.glyphes.srv], &k);
+                self.passe(&self.vue(t)?, w, h, &self.ecrit, &[&g.sim.srv, &g.b.srv, &g.glyphes.srv], &k);
                 }
                 (&t.srv, w, h)
             }
             Genre::Scene(ps) => {
                 // les scènes douces se calculent plus petit : invisible à l'œil, trois fois moins de travail
                 let q = if matches!(f.scene(), Some("encre")) { 0.5 } else { 1.0 };
+                if nu && q == 1.0 { self.passe(cible, w, h, ps, &[], &k); return Ok(true); }
                 let (tw, th) = (((w as f32 * q) as u32).max(16), ((h as f32 * q) as u32).max(16));
                 if tampon.scene.as_ref().map(|t| (t.w, t.h) != (tw, th)).unwrap_or(true) { tampon.scene = Some(self.texture(tw, th, None)?); }
                 let t = tampon.scene.as_ref().unwrap();
                 k.res = [tw as f32, th as f32];
-                self.passe(&self.rtv(&t.tex)?, tw, th, ps, &[], &k);
+                self.passe(&self.vue(t)?, tw, th, ps, &[], &k);
                 k.res = [w as f32, h as f32];
                 (&t.srv, tw, th)
             }
@@ -546,7 +579,8 @@ impl Moteur {
         k.cad = match f.cadrage.as_str() { "etirer" => [1.0, 1.0, 0.0, 0.0], "ajuster" => [1.0 / b, 1.0 / a, 0.0, 0.0], _ => [a, b, 0.0, 0.0] };
         let q = |v: bool| if v { 1.0 } else { 0.0 };
         k.reg = [f.lumiere, f.saturation, f.flou, q(f.cadrage == "ajuster")];
-        k.eff = [q(f.parallaxe), q(f.ondes), q(f.halo), q(f.trainee)];
+        // un effet au repos ne coûte rien : sans goutte vivante, chaque pixel n'a pas à en parcourir seize
+        k.eff = eff.map(q);
         for (d, g) in k.gouttes.iter_mut().zip(&so.gouttes) { *d = [g[0] - o.0, g[1] - o.1, g[2], g[3]]; }
         for (d, g) in k.queue.iter_mut().zip(&so.queue) { *d = [g[0] - o.0, g[1] - o.1, g[2], 0.0]; }
         self.passe(cible, w, h, &self.fin, &[srv], &k);
@@ -666,6 +700,8 @@ struct Toile { h: HWND, nom: String, ecran: isize, rc: RECT, sc: IDXGISwapChain1
 pub struct Atelier {
     pub b: Biblio, pub m: Moteur, sources: Vec<Rc<RefCell<Source>>>, toiles: Vec<Toile>, pub actif: bool, parent: HWND, hote: HWND, sureleve: bool,
     vu: Instant, der: Instant, pub pause: u8, images: u32, depuis: Instant, pub ips: u32, change: Instant, pub sale: bool, parent_proc: HANDLE,
+    /// Écrans vus à la dernière installation, écran éteint, et date du dernier essai.
+    vus: Vec<(isize, RECT)>, eteint: bool, essai: Instant, sur_pile: bool, dit: Instant, anime: Instant,
 }
 thread_local! { static AT: RefCell<Option<Atelier>> = const { RefCell::new(None) }; }
 pub fn atelier<T>(f: impl FnOnce(&mut Atelier) -> T) -> Option<T> { AT.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f))) }
@@ -702,8 +738,13 @@ unsafe fn ecrans() -> Vec<(isize, RECT, String)> {
 impl Atelier {
     pub unsafe fn noms_ecrans(&self) -> Vec<String> { ecrans().into_iter().map(|e| e.2).collect() }
     pub fn chemin_pour(&self, e: &str) -> String { self.b.par_ecran.get(e).cloned().filter(|c| self.b.fond(c).is_some()).unwrap_or_else(|| self.b.choix.clone()) }
+    unsafe fn carte_perdue(&self) { if let Err(e) = self.m.d.GetDeviceRemovedReason() { journal(&format!("fonds animés : carte graphique réinitialisée ({e})")); std::process::exit(3); } }
     unsafe fn installe(&mut self) {
-        self.demonte();
+        self.toiles_otees();
+        self.vus = ecrans().into_iter().map(|e| (e.0, e.1)).collect();
+        self.essai = Instant::now();
+        let g = self.vus.iter().fold((0, 0), |a, v| (a.0.max((v.1.right - v.1.left) as u32), a.1.max((v.1.bottom - v.1.top) as u32)));
+        if g.0 > 0 { self.m.ecran = g; }
         let b = bureau();
         if b.is_none() { journal("fonds animés : bureau de Windows introuvable, fenêtre posée tout en bas"); }
         self.parent = b.map(|b| b.0).unwrap_or_default();
@@ -740,7 +781,14 @@ impl Atelier {
         journal(&format!("fonds animés : {} écran(s), bureau {}", self.toiles.len(), match b { Some((_, _, true)) => "surélevé", Some(_) => "classique", None => "absent" }));
         self.choisit();
     }
-    unsafe fn demonte(&mut self) { for t in self.toiles.drain(..) { let _ = DestroyWindow(t.h); } self.sources.clear(); }
+    /// Les fenêtres partent, les sources restent : une vidéo ne repart pas de zéro quand on ne fait que se raccrocher.
+    unsafe fn toiles_otees(&mut self) {
+        if self.toiles.is_empty() { return; }
+        for t in self.toiles.drain(..) { let _ = DestroyWindow(t.h); }
+        // sans cela, la carte graphique retient la dernière image
+        self.m.c.ClearState(); self.m.c.Flush();
+    }
+    unsafe fn demonte(&mut self) { self.toiles_otees(); self.sources.clear(); }
     /// Accorde les sources ouvertes aux choix de la bibliothèque.
     pub unsafe fn choisit(&mut self) {
         self.m.muet = self.b.volume <= 0.0;
@@ -777,7 +825,12 @@ impl Atelier {
     unsafe fn surveille(&mut self) {
         if !self.actif { self.pause = 0; return; }
         let e = ecrans();
-        let bouge = e.len() != self.toiles.len() || e.iter().zip(&self.toiles).any(|(e, t)| e.0 != t.ecran || e.1 != t.rc);
+        // carte graphique perdue (pilote mis à jour, réveil) : le processus repart à neuf
+        self.carte_perdue();
+        // écrans éteints : on ne démonte rien
+        if e.is_empty() { self.pause = 3; for s in &self.sources { self.m.pause(&mut s.borrow_mut(), true); } return; }
+        // comparé à ce qu'on a vu, pas à ce qui a réussi : un écran récalcitrant n'est retenté que toutes les 30 secondes
+        let bouge = e.len() != self.vus.len() || e.iter().zip(&self.vus).any(|(e, t)| e.0 != t.0 || e.1 != t.1) || (self.toiles.len() < e.len() && self.essai.elapsed().as_secs() >= 30);
         let perdu = self.toiles.iter().any(|t| !IsWindow(Some(t.h)).as_bool()) || (!self.parent.is_invalid() && !IsWindow(Some(self.parent)).as_bool()) || (self.parent.is_invalid() && bureau().is_some());
         if bouge || perdu { self.installe(); }
         // l'Explorateur glisse parfois son propre fond par-dessus : on se remet juste sous les icônes
@@ -786,7 +839,8 @@ impl Atelier {
         let _ = windows::Win32::System::Power::GetSystemPowerStatus(&mut s);
         let sur_pile = s.ACLineStatus == 0;
         let verrou = { use windows::Win32::System::StationsAndDesktops::*; match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(1)) { Ok(d) => { let _ = CloseDesktop(d); false } Err(_) => true } };
-        let general = if verrou { 3 } else if sur_pile && (self.b.batterie == 2 || s.SystemStatusFlag == 1) { 2 } else { 0 };
+        self.sur_pile = sur_pile;
+        let general = if verrou || self.eteint { 3 } else if sur_pile && (self.b.batterie == 2 || s.SystemStatusFlag == 1) { 2 } else { 0 };
         let l = applis::toutes();
         let mut couvertes = 0;
         for t in &mut self.toiles {
@@ -804,12 +858,18 @@ impl Atelier {
         if self.pause == 0 && self.b.rotation_min > 0 && self.change.elapsed().as_secs() >= self.b.rotation_min as u64 * 60 { self.b.avance(1); self.b.ecrit(); self.sale = true; self.choisit(); }
     }
     fn cadence(&self) -> f64 {
-        let mut s = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
-        let _ = unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut s) };
+        // une image fixe qui ne réagit à rien n'a pas besoin qu'on la regarde soixante fois par seconde
+        let vit = self.b.souris;
+        let (mut mobile, mut reagit) = (false, false);
+        for s in &self.sources {
+            let s = s.borrow();
+            if !matches!(s.g, Genre::Image) { mobile = true; }
+            if let Some(f) = self.b.fond(&s.chemin) { reagit |= vit && (f.parallaxe || f.ondes || f.halo || f.trainee); }
+        }
+        let calme = self.toiles.iter().all(|t| !t.a_peindre && t.agite.elapsed().as_secs() >= 3);
         let n = self.b.images_s.clamp(10, 240);
-        // une vidéo à 15 images par seconde saccade : sur batterie, elle garde 30
-        let video = self.sources.iter().any(|s| matches!(s.borrow().g, Genre::Video { .. }));
-        1.0 / if s.ACLineStatus == 0 && self.b.batterie == 1 { n.min(if video { 30 } else { 15 }) } else { n } as f64
+        let n = if mobile { n } else if !reagit && calme { 4 } else if calme { 30 } else { n };
+        1.0 / if self.sur_pile && self.b.batterie == 1 { n.min(30) } else { n } as f64
     }
     /// Une image. Rend false si rien n'a bougé.
     unsafe fn image(&mut self, dt: f64) -> bool {
@@ -818,7 +878,7 @@ impl Atelier {
         // la souris ne fait des vagues que sur le bureau, pas quand elle travaille dans une fenêtre
         let sous = GetAncestor(WindowFromPoint(p), GA_ROOT);
         let bureau = matches!(classe(sous).as_str(), "Progman" | "WorkerW" | "IlotsToile" | "#32769") || sous.is_invalid();
-        let clic = bureau && GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0;
+        let clic = bureau && GetAsyncKeyState(clic_gauche()) < 0;
         let d = dt as f32;
         let vit = self.b.souris;
         self.m.ascii_s = self.b.ascii_s.clamp(5, 240);
@@ -838,14 +898,15 @@ impl Atelier {
                 Err(e) => echecs.push((s.chemin.clone(), e)),
             }
         }
-        echecs.retain(|(c, e)| {
+        echecs.retain_mut(|(c, e)| {
             if e != RELANCE { return true; }
             let Some(f) = self.b.fond(c).cloned() else { return false };
             self.m.muet = self.b.volume <= 0.0;
-            if let (Ok(mut n), Some(s)) = (self.m.ouvre(&f), self.sources.iter().find(|s| &s.borrow().chemin == c)) { n.vue = true; let mut s = s.borrow_mut(); let sans = |s: &Source| matches!(&s.g, Genre::Video { evt, .. } if evt.bmp.is_some()); if sans(&n) == sans(&s) { n.tex = s.tex.take(); } *s = n; }
+            let n = match self.m.ouvre(&f) { Ok(n) => n, Err(x) => { *e = x; return true; } };
+            if let (mut n, Some(s)) = (n, self.sources.iter().find(|s| &s.borrow().chemin == c)) { n.vue = true; let mut s = s.borrow_mut(); let sans = |s: &Source| matches!(&s.g, Genre::Video { evt, .. } if evt.bmp.is_some()); if sans(&n) == sans(&s) { n.tex = s.tex.take(); } *s = n; }
             false
         });
-        if !echecs.is_empty() { for (c, e) in &echecs { journal(&format!("fond {c} : {e}")); self.erreur(c, e); } self.sources.retain(|s| !echecs.iter().any(|e| e.0 == s.borrow().chemin)); for t in &mut self.toiles { if echecs.iter().any(|e| e.0 == t.chemin) { t.chemin.clear(); } } self.repli(); return false; }
+        if !echecs.is_empty() { self.carte_perdue(); for (c, e) in &echecs { journal(&format!("fond {c} : {e}")); self.erreur(c, e); } self.sources.retain(|s| !echecs.iter().any(|e| e.0 == s.borrow().chemin)); for t in &mut self.toiles { if echecs.iter().any(|e| e.0 == t.chemin) { t.chemin.clear(); } } self.repli(); return false; }
         let mut fait = false;
         let loin = Souris { x: -9.0, y: -9.0, ..Default::default() };
         for t in &mut self.toiles {
@@ -894,7 +955,10 @@ impl Atelier {
                     fait = true;
                 }
                 Ok(false) => {}
-                Err(e) => journal(&format!("fonds animés : dessin impossible : {e}")),
+                Err(e) => {
+                    if let Err(e) = self.m.d.GetDeviceRemovedReason() { journal(&format!("fonds animés : carte graphique réinitialisée ({e})")); std::process::exit(3); }
+                    if self.dit.elapsed().as_secs() >= 1 { self.dit = Instant::now(); journal(&format!("fonds animés : dessin impossible : {e}")); }
+                }
             }
         }
         if fait { self.images += 1; }
@@ -917,8 +981,21 @@ unsafe extern "system" fn p_lien(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_FOND => ordre(w.0),
         WM_COPYDATA => {
             let d = &*(l.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
-            let f = String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2));
-            depose(&[f]);
+            if d.cbData < 2 || d.cbData > 1 << 16 || d.lpData.is_null() { return LRESULT(0); }
+            RECUS.lock().unwrap().push(String::from_utf16_lossy(std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2)));
+            // on répond d'abord : ouvrir une vidéo prend du temps, et la barre attend
+            let _ = PostMessageW(Some(h), WM_FOND, WPARAM(DEPOSE), LPARAM(0));
+            return LRESULT(1);
+        }
+        WM_TIMER => {
+            let (p, i) = atelier(|a| if a.actif { (a.pause, a.ips) } else { (4, 0) }).unwrap_or((0, 0));
+            if let Ok(c) = FindWindowW(w!("IlotsCentre"), None) { let _ = PostMessageW(Some(c), WM_FOND_ETAT, WPARAM(p as usize), LPARAM(i as isize)); }
+        }
+        WM_POWERBROADCAST => {
+            if w.0 as u32 == PBT_POWERSETTINGCHANGE && l.0 != 0 {
+                let s = &*(l.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING);
+                if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE { let e = s.Data[0] == 0; atelier(|a| { a.eteint = e; a.vu = Instant::now() - Duration::from_secs(5); }); }
+            }
             return LRESULT(1);
         }
         WM_CLOSE | WM_ENDSESSION => { atelier(|a| a.active(false)); PostQuitMessage(0); }
@@ -935,6 +1012,9 @@ unsafe fn ordre(o: usize) {
         SUIVANT | PRECEDENT => { atelier(|a| { a.b.avance(if o == SUIVANT { 1 } else { -1 }); a.b.ecrit(); a.choisit(); a.sale = true; }); }
         GALERIE => galerie::ouvre(),
         REPEINT => { recolte(); galerie::rafraichit(); return; }
+        DEPOSE => { let l = std::mem::take(&mut *RECUS.lock().unwrap()); if !l.is_empty() { depose(&l); } return; }
+        // une fenêtre a changé de forme : on regarde tout de suite s'il faut s'arrêter ou repartir
+        REGARDE => { atelier(|a| a.vu = Instant::now() - Duration::from_secs(5)); return; }
         SOURIS => { atelier(|a| { a.b.souris = !a.b.souris; a.b.ecrit(); a.repeint(); }); }
         _ => {}
     }
@@ -975,8 +1055,11 @@ pub unsafe fn processus(args: &[String]) {
     let m = match Moteur::new() { Ok(m) => m, Err(e) => { journal(&format!("fonds animés : Direct3D indisponible : {e}")); return; } };
     let parent = args.first().and_then(|p| p.parse().ok()).and_then(|p| OpenProcess(PROCESS_SYNCHRONIZE, false, p).ok()).unwrap_or_default();
     let n = Instant::now();
-    AT.with(|a| *a.borrow_mut() = Some(Atelier { b: Biblio::lit(), m, sources: vec![], toiles: vec![], actif: false, parent: HWND::default(), hote: HWND::default(), sureleve: false, vu: n - Duration::from_secs(9), der: n, pause: 0, images: 0, depuis: n, ips: 0, change: n, sale: false, parent_proc: parent }));
-    let _ = CreateWindowExW(WS_EX_TOOLWINDOW, CLASSE, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi), None);
+    AT.with(|a| *a.borrow_mut() = Some(Atelier { b: Biblio::lit(), m, sources: vec![], toiles: vec![], actif: false, parent: HWND::default(), hote: HWND::default(), sureleve: false, vu: n - Duration::from_secs(9), der: n, pause: 0, images: 0, depuis: n, ips: 0, change: n, sale: false, parent_proc: parent, vus: vec![], eteint: false, essai: n, sur_pile: false, dit: n - Duration::from_secs(9), anime: n }));
+    if let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, CLASSE, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi), None) {
+        SetTimer(Some(h), 1, 1000, None);
+        let _ = windows::Win32::System::Power::RegisterPowerSettingNotification(HANDLE(h.0), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+    }
     if args.len() > 2 { depose(&args[2..]); } else { ordre(args.get(1).and_then(|o| o.parse().ok()).unwrap_or(ACTIVE)); }
     let reveil = CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).or_else(|_| CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0)).unwrap_or_default();
     let mut msg = MSG::default();
@@ -988,13 +1071,20 @@ pub unsafe fn processus(args: &[String]) {
         }
         let attente = atelier(|a| {
             if !a.parent_proc.is_invalid() && WaitForSingleObject(a.parent_proc, 0) == WAIT_OBJECT_0 { a.active(false); PostQuitMessage(0); return 0.0; }
-            if a.vu.elapsed().as_millis() > if a.pause > 0 { 190 } else { 450 } { a.vu = Instant::now(); a.surveille(); }
+            if a.vu.elapsed().as_millis() > if a.pause > 0 { 950 } else { 450 } { a.vu = Instant::now(); a.surveille(); }
             if a.depuis.elapsed().as_millis() >= 1000 { a.ips = (a.images as f32 / a.depuis.elapsed().as_secs_f32()).round() as u32; a.images = 0; a.depuis = Instant::now(); }
             // en pause : on ne se réveille que pour regarder si la voie est libre
-            if !a.actif || a.pause > 0 { a.der = Instant::now(); return 0.2; }
+            if !a.actif || a.pause > 0 { a.der = Instant::now(); a.anime = a.der; return if a.vu.elapsed().as_secs() >= 4 { 0.001 } else { 0.5 }; }
             let pas = a.cadence();
             let e = a.der.elapsed().as_secs_f64();
-            if e + 0.0008 >= pas { let dt = e.min(0.25); a.der = Instant::now(); a.image(dt); }
+            if e + 0.0008 >= pas {
+                // l'échéance avance d'un pas exact : les petits retards de réveil ne s'additionnent plus
+                let prevue = a.der + Duration::from_secs_f64(pas);
+                a.der = if e < 2.0 * pas { prevue } else { Instant::now() };
+                let dt = a.anime.elapsed().as_secs_f64().min(0.25);
+                a.anime = Instant::now();
+                a.image(dt);
+            }
             (pas - a.der.elapsed().as_secs_f64()).max(0.0005)
         }).unwrap_or(0.01);
         if atelier(|a| std::mem::take(&mut a.sale)).unwrap_or(false) { galerie::rafraichit(); }

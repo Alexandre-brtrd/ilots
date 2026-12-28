@@ -64,7 +64,7 @@ pub unsafe fn joue(cfg: Config, g: Gfx, menu: HWND, vign: HWND, alt: crate::basc
     let r = |n: &str, h: i64| (Epingle { nom: n.into(), chemin: format!("C:\\{n}"), ..Default::default() }, epoch() - h * 60);
     *u.recents.lock().unwrap() = crate::recents::Recents { applis: c.into_iter().skip(1).take(8).collect(), dossiers: vec![r("Téléchargements", 4), r("INF1040", 70), r("Projets", 1500), r("Captures", 4000)], fichiers: vec![r("Rapport robot marin.docx", 4), r("plan.pdf", 70), r("notes.txt", 1600), r("budget.xlsx", 9000)], lu: true };
     use crate::presse::{Genre, Item};
-    let it = |id: u64, genre: Genre, t: &str, d: &str, s: i64, mini: Option<Img>| Item { id, genre, titre: t.into(), detail: d.into(), quand: epoch() - s, mini, fichier: if genre == Genre::Fichiers { format!("C:\\{t}") } else { String::new() } };
+    let it = |id: u64, genre: Genre, t: &str, d: &str, s: i64, mini: Option<Img>| Item { id, genre, titre: t.into(), detail: d.into(), quand: epoch() - s, mini: mini.map(std::sync::Arc::new), fichier: if genre == Genre::Fichiers { format!("C:\\{t}") } else { String::new() } };
     let mut px = vec![];
     for y in 0..99u32 { for x in 0..176u32 { px.extend([(90 + y) as u8, (40 + x / 2) as u8, (x + y / 2).min(255) as u8, 255]); } }
     crate::presse::impose(vec![it(1, Genre::Texte, "https://github.com/exemple/projet", "Lien", 20, None), it(2, Genre::Image, "Image", "1920 × 1080", 190, Some(Img { w: 176, h: 99, px })), it(3, Genre::Texte, "Bonjour, voici le compte rendu de la réunion de mardi avec les points à revoir", "4 lignes", 900, None), it(4, Genre::Fichiers, "Rapport robot marin.docx", "Fichier", 4000, None)]);

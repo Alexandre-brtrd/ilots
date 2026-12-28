@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_BANDE: u32 = WM_APP + 23;
 pub const T_TEINTE: usize = 4;
-static METRO: Metronome = Metronome::new(WM_BANDE);
+pub static METRO: Metronome = Metronome::new(WM_BANDE);
 
 #[derive(Default)]
 pub struct Bande {
@@ -16,6 +16,8 @@ pub struct Bande {
     net: Vec<u8>, teinte: [f32; 3], part: f32, opacite: f32, der: Option<Instant>,
     /// Fenêtre agrandie suivie, et moment où elle l'est devenue.
     suivie: Option<(isize, Instant)>,
+    /// Dernière lecture de l'écran, et fenêtre active à ce moment.
+    lue: Option<(isize, Instant)>,
 }
 impl Bande {
     pub fn memorise(&mut self, s: &mut Surface) { self.net.clear(); self.net.extend_from_slice(s.pixels()); }
@@ -23,8 +25,10 @@ impl Bande {
     pub fn impose(&mut self, f: Option<(u8, u8, u8)>) { self.opacite = 1.0; self.part = if f.is_some() { 1.0 } else { 0.0 }; if let Some(f) = f { self.teinte = reel(f); } }
     /// Windows met un instant à agrandir la fenêtre : avant, l'écran montre encore ce qu'il y avait dessous.
     pub fn prete(&mut self, h: isize) -> bool {
-        match self.suivie { Some((x, t)) if x == h => t.elapsed().as_millis() >= 170, _ => { self.suivie = Some((h, Instant::now())); false } }
+        match self.suivie { Some((x, t)) if x == h => t.elapsed().as_millis() >= 170, _ => { self.suivie = Some((h, Instant::now())); self.lue = None; false } }
     }
+    pub fn note(&mut self, actif: isize) { self.lue = Some((actif, Instant::now())); }
+    pub fn perimee(&self, actif: isize) -> bool { self.age() < 2500 || self.lue.map(|l| l.0 != actif || l.1.elapsed().as_millis() > 2900).unwrap_or(true) }
     pub fn lache(&mut self) { self.suivie = None; }
     pub fn age(&self) -> u128 { self.suivie.map(|s| s.1.elapsed().as_millis()).unwrap_or(u128::MAX) }
 }
@@ -77,7 +81,7 @@ impl Ui {
         for n in 0..self.barres.len() {
             let b = &mut self.barres[n];
             let Some(t) = b.bande.der else { continue };
-            let dt = t.elapsed().as_secs_f32().min(0.05);
+            let dt = if crate::util::anime() { t.elapsed().as_secs_f32().min(0.05) } else { 9.0 };
             let q = &mut b.bande;
             q.der = Some(Instant::now());
             let vers = |v: f32, but: f32, d: f32| if v < but { (v + dt / d).min(but) } else { (v - dt / d).max(but) };
