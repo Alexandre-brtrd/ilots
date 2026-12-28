@@ -146,15 +146,6 @@ impl Gfx {
         self.rt.Clear(Some(&gris(0.0, 0.0)));
         self.rt.SetTransform(&Matrix3x2 { M11: echelle, M12: 0.0, M21: 0.0, M22: echelle, M31: 0.0, M32: 0.0 });
     }
-    /// Remplit une couleur unie sous tout le reste, à partir de la ligne `y0` (pixels réels).
-    pub fn dessous(s: &mut Surface, y0: i32, (r, v, b): (u8, u8, u8)) {
-        let w = s.w;
-        for c in s.pixels()[(y0.max(0) * w * 4) as usize..].chunks_exact_mut(4) {
-            let q = 255 - c[3] as u32;
-            if q == 0 { continue; }
-            for (d, k) in c.iter_mut().zip([b, v, r, 255]) { *d = (*d as u32 + (k as u32 * q + 127) / 255).min(255) as u8; }
-        }
-    }
     pub unsafe fn fin(&mut self, s: &mut Surface) {
         if self.rt.EndDraw(None, None).is_err() {
             if let Ok((rt, br)) = Self::cible(&self.f) { self.rt = rt; self.br = br; self.bmps.clear(); self.generation += 1; }

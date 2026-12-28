@@ -82,7 +82,7 @@ pub fn demarre() -> (Partage, Sender<Ordre>) {
     (p, tx)
 }
 fn ext(p: &Path) -> String { p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default() }
-fn telechargements() -> Option<PathBuf> {
+pub fn telechargements() -> Option<PathBuf> {
     use windows::Win32::UI::Shell::*;
     if let Some(d) = std::env::var_os("ILOTS_TELECHARGEMENTS") { return Some(d.into()); }
     unsafe { let b = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?; let s = b.to_string().ok(); CoTaskMemFree(Some(b.0 as _)); s.map(PathBuf::from) }

@@ -48,6 +48,8 @@ pub struct Config {
     pub recherche: bool,
     /// false : Alt+Tab reste celui de Windows.
     pub alt_tab: bool,
+    /// Activités en direct (musique, appel, téléchargement, son...) dans les aperçus de la barre et d'Alt+Tab.
+    pub activites: bool,
     /// false : pas d'île en haut de l'écran.
     pub ile: bool,
     /// Fonds d'écran animés allumés. Leurs réglages sont dans fonds.json.
@@ -90,7 +92,7 @@ impl Default for Config {
         Config {
             police: "Segoe UI Variable Text".into(), hauteur: 48.0, opacite: 0.80, delai_menu_ms: 220,
             tous_les_ecrans: true, fenetres_par_ecran: false, jeu_masque_tout: true, icones_noir_et_blanc: true,
-            gestionnaire_des_taches: "taskmgr.exe".into(), applis_cachees: true, centree: true, fond_assorti: true, menu_demarrer: true, recherche: true, alt_tab: true, ile: true, ile_agrandie: false, fond: false, ile_silences: vec![], ile_boutons: ["micro", "capture", "eveil", "sombre"].map(String::from).to_vec(), ile_minuteurs: vec![1, 5, 10, 25, 50], ile_taille: 1.0, ile_clic: false, fahrenheit: false, ville: None, presse_papiers: true, explorateur: String::new(), explorateur_vu: false, releve_claude_min: 10, dossier_claude: String::new(), raccourci_claude: false, epingles: None, menage: Default::default(), reprise: 0,
+            gestionnaire_des_taches: "taskmgr.exe".into(), applis_cachees: true, centree: true, fond_assorti: true, menu_demarrer: true, recherche: true, alt_tab: true, activites: true, ile: true, ile_agrandie: false, fond: false, ile_silences: vec![], ile_boutons: ["micro", "capture", "eveil", "sombre"].map(String::from).to_vec(), ile_minuteurs: vec![1, 5, 10, 25, 50], ile_taille: 1.0, ile_clic: false, fahrenheit: false, ville: None, presse_papiers: true, explorateur: String::new(), explorateur_vu: false, releve_claude_min: 10, dossier_claude: String::new(), raccourci_claude: false, epingles: None, menage: Default::default(), reprise: 0,
         }
     }
 }

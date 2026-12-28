@@ -42,7 +42,7 @@ pub unsafe fn joue(cfg: Config, g: Gfx, menu: HWND, vign: HWND, alt: crate::basc
         Usage { nom: "Claude".into(), fenetres: vec![f("5 heures", 42.0, 8040), f("7 jours", 63.0, 260_000)], releve: Some(t - 340), tokens: Some((1_840_000, 96_000)), ouvrir: "x".into(), aide: String::new(), note: "Chat, Cowork et Code réunis".into() },
         Usage { nom: "Autre IA".into(), fenetres: vec![f("Aujourd’hui", 17.0, 30_000)], releve: Some(t - 20), tokens: None, ouvrir: "x".into(), aide: String::new(), note: String::new() },
     ];
-    let mo = Morceau { titre: std::env::var("ILOTS_TITRE").map(|t| t.replace("_", " ")).unwrap_or("Midnight City".into()), artiste: "M83".into(), appli: "Spotify.exe".into(), joue: true, pos: 97.0, duree: 243.0, releve: None, pochette: None };
+    let mo = Morceau { titre: std::env::var("ILOTS_TITRE").map(|t| t.replace("_", " ")).unwrap_or("Midnight City".into()), artiste: "M83".into(), appli: "Spotify.exe".into(), joue: true, pos: 97.0, duree: 243.0, releve: None, pochette: Some((77, std::sync::Arc::new(icone(128, 4)))) };
     let mut u = Ui::new(cfg, false, g, menu, vign, alt, ile, ic, (std::sync::Arc::new(std::sync::Mutex::new(m)), Default::default()), std::sync::Arc::new(std::sync::Mutex::new(ias)), (std::sync::Arc::new(std::sync::Mutex::new(Some(mo))), tx), (std::sync::Arc::new(std::sync::Mutex::new(crate::rapides::Etat { wifi: Some(true), bluetooth: Some(true), sombre: true, luminosite: Some(70), reseau: "Réseau maison".into() })), std::sync::mpsc::channel().0));
     u.son = Some((0.64, false));
     u.batterie = Some(crate::ui::Batterie { pct: 78, secteur: true, charge: true, watts: Some(46.3), temps: Some(2460) });
@@ -50,8 +50,9 @@ pub unsafe fn joue(cfg: Config, g: Gfx, menu: HWND, vign: HWND, alt: crate::basc
     let fen = |i: isize, t: &str| Fen { h: 90000 + i, titre: t.into(), exe: String::new(), aumid: String::new(), ecran: 0 };
     let a = |n: &str, e: bool, f: Vec<Fen>| Appli { cle: n.into(), nom: n.into(), epingle: e.then(|| Epingle { nom: n.into(), ..Default::default() }), fens: f };
     u.ep = vec![a("Opera", true, vec![fen(1, "Accueil")]), a("Explorateur", true, vec![]), a("VS Code", true, vec![fen(2, "main.rs"), fen(3, "ui.rs")]), a("Discord", true, vec![fen(4, "Discord")]), a("Steam", true, vec![])];
-    u.ouv = vec![a("Bloc-notes", false, vec![fen(5, "Notes de cours"), fen(6, "Sans titre")]), a("Spotify", false, vec![fen(7, "Midnight City")]), a("OBS", false, vec![fen(8, "OBS")])];
+    u.ouv = vec![a("Bloc-notes", false, vec![fen(5, "Notes de cours"), fen(6, "45 % terminé - photos.zip")]), a("Spotify", false, vec![fen(7, "Midnight City")]), a("OBS", false, vec![fen(8, "OBS")])];
     for i in [3, 4] { u.ep[i].epingle.as_mut().unwrap().groupe = "Jeux".into(); }
+    for a in u.ep.iter_mut().chain(u.ouv.iter_mut()) { let e = format!("C:\\{}.exe", a.nom); for f in &mut a.fens { f.exe = e.clone(); } }
     u.actif = 90002;
     u.tourne.insert("Steam".into());
     u.clignote.insert(90004);
@@ -67,5 +68,6 @@ pub unsafe fn joue(cfg: Config, g: Gfx, menu: HWND, vign: HWND, alt: crate::basc
     let mut px = vec![];
     for y in 0..99u32 { for x in 0..176u32 { px.extend([(90 + y) as u8, (40 + x / 2) as u8, (x + y / 2).min(255) as u8, 255]); } }
     crate::presse::impose(vec![it(1, Genre::Texte, "https://github.com/exemple/projet", "Lien", 20, None), it(2, Genre::Image, "Image", "1920 × 1080", 190, Some(Img { w: 176, h: 99, px })), it(3, Genre::Texte, "Bonjour, voici le compte rendu de la réunion de mardi avec les points à revoir", "4 lignes", 900, None), it(4, Genre::Fichiers, "Rapport robot marin.docx", "Fichier", 4000, None)]);
+    crate::activites::impose("discord", "discord", 3);
     u.demo(dossier);
 }

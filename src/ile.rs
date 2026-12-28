@@ -65,7 +65,7 @@ pub struct Ile {
     pub hwnd: HWND, s: Option<Surface>, pub visible: bool, ech: f32, x: i32, y: i32, l: f32,
     vue: Vue, w: f32, h: f32, vw: f32, vh: f32, fw: f32, fh: f32, fondu: Instant, tic: Instant,
     eclair: Option<Eclair>, survol: Option<Instant>, sortie: Option<Instant>, souris: (f32, f32), zones: Vec<(R, Geste)>,
-    minuteur: Option<Minuteur>, fini: bool, vus: Vus, depart: Instant, battement: u32,
+    minuteur: Option<Minuteur>, fini: bool, vus: Vus, pub depart: Instant, battement: u32,
     /// Page visée, et position réelle pendant le glissement
     page: usize, pos: f32, vpos: f32, prise: Option<(f32, f32, bool)>, roule: (i32, Option<Instant>), defile: usize, force: bool,
     /// Nom de ville en cours de frappe, et fenêtre à qui rendre le clavier
@@ -884,7 +884,7 @@ impl Ui {
 }
 /// Jours courts, dans l'ordre de `jour_semaine`.
 const NOMS: [&str; 7] = ["Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam.", "Dim."];
-unsafe fn cloche(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+pub unsafe fn cloche(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
     let e = t * 0.1;
     g.arc(x, y - t * 0.08, t * 0.29, 180.0, 360.0, c, e);
     g.poly(&[(x - t * 0.29, y - t * 0.08), (x - t * 0.29, y + t * 0.10), (x - t * 0.42, y + t * 0.26), (x + t * 0.42, y + t * 0.26), (x + t * 0.29, y + t * 0.10), (x + t * 0.29, y - t * 0.08)], false, c, e);
@@ -920,7 +920,7 @@ unsafe fn ciel(g: &Gfx, code: i64, jour: bool, x: f32, y: f32, t: f32) {
     }
 }
 /// 0 micro, 1 caméra, 2 tasse (rester éveillé), 3 capture d'écran, 4 cadenas, 5 calculatrice.
-unsafe fn dessine_geste(g: &Gfx, i: usize, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
+pub unsafe fn dessine_geste(g: &Gfx, i: usize, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F) {
     let e = t * 0.095;
     match i {
         0 => {

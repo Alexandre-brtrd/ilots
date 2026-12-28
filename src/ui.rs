@@ -29,7 +29,7 @@ pub const T_LENT: usize = 2;
 pub const T_ANIME: usize = 3;
 /// Marge transparente au-dessus des îlots, pour l'ombre.
 const OMBRE: f32 = 8.0;
-const MARGE: f32 = 8.0;
+pub const MARGE: f32 = 8.0;
 /// Lignes visibles dans la liste des applis à ajouter.
 const LIGNES: usize = 9;
 /// Hauteur du champ de recherche sur l'écran.
@@ -49,7 +49,8 @@ pub enum Action {
     Rien, Clic(Zone), Fenetre(isize), Ferme(isize), Ouvre(String), Gestionnaire, Menage, Coche(usize), Balaie, Quitte(String), Toutes, Recopie(u64), Efface(u64), EffaceTout,
     /// Menu réseau : 0 accueil, 1 Wi-Fi, 2 Bluetooth
     Volet(u8), Appareil(String), Decouvre, Associe(String), Wifi(String), Valide, Oeil,
-    Pause, Suivant, Precedent, Position, Volume, Luminosite, Muet, Tuile(usize), Terminal, Choisit(usize), Lance(Epingle), Energie(usize), Cachee(isize, u32), Mois(i32),
+    Pause, Suivant, Precedent, Position, Volume, Luminosite, Muet, /// Lecture d'une appli : 0 pause, 1 précédent, 2 suivant.
+    Media(String, u8), VolumeDe(String), MuetDe(String), Tuile(usize), Terminal, Choisit(usize), Lance(Epingle), Energie(usize), Cachee(isize, u32), Mois(i32),
 }
 /// Icône en cours de déplacement. `cle` : appli, ou « g:nom » pour un groupe entier.
 #[derive(Clone, Debug)]
@@ -58,9 +59,9 @@ pub struct Prise { pub barre: usize, pub cle: String, pub x0: i32, pub actif: bo
 enum Cible { Insere(usize), Groupe(String) }
 pub struct Barre {
     pub hwnd: HWND, pub ecran: isize, pub rc: RECT, pub ech: f32, pub s: Option<Surface>, pub x: i32, pub y: i32,
-    pub zones: Vec<(R, Zone)>, pub visible: bool, pub fond: Option<(u8, u8, u8)>, empreinte: u64,
+    pub zones: Vec<(R, Zone)>, pub visible: bool, pub fond: Option<(u8, u8, u8)>, pub bande: crate::bande::Bande, empreinte: u64,
 }
-pub struct Menu { pub hwnd: HWND, pub vign: HWND, s: Option<Surface>, pub zone: Option<Zone>, barre: usize, ech: f32, x: i32, y: i32, w: f32, h: f32, ouvert: Option<Instant>, zones: Vec<(R, Action)>, vignettes: Vec<isize>, vdef: Vec<(isize, R)>, vus: Vec<isize>, nb: usize, empreinte: u64 }
+pub struct Menu { pub hwnd: HWND, pub vign: HWND, s: Option<Surface>, pub zone: Option<Zone>, barre: usize, ech: f32, x: i32, y: i32, w: f32, h: f32, ouvert: Option<Instant>, zones: Vec<(R, Action)>, vignettes: Vec<isize>, vdef: Vec<(isize, R)>, vus: Vec<isize>, vpos: (i32, i32, i32), vif: bool, nb: usize, empreinte: u64 }
 
 pub struct Ui {
     /// Alt+Tab, et fenêtres de la plus récemment utilisée à la plus ancienne
@@ -89,7 +90,7 @@ impl Ui {
         Ui {
             lien: Default::default(), sf: Default::default(), sfo: None, volet: 0, mdp: None, mdp_vu: false,
             ile, alt, mru: vec![], cfg, cfg_ok, g, barres: vec![],
-            menu: Menu { hwnd: menu, vign, s: None, zone: None, barre: 0, ech: 1.0, x: 0, y: 0, w: 0.0, h: 0.0, ouvert: None, zones: vec![], vignettes: vec![], vdef: vec![], vus: vec![], nb: 0, empreinte: 0 },
+            menu: Menu { hwnd: menu, vign, s: None, zone: None, barre: 0, ech: 1.0, x: 0, y: 0, w: 0.0, h: 0.0, ouvert: None, zones: vec![], vignettes: vec![], vdef: vec![], vus: vec![], vpos: (0, 0, 0), vif: false, nb: 0, empreinte: 0 },
             suivi: Suivi::default(), ic, ep: vec![], ouv: vec![], actif: 0, clignote: HashSet::new(), fermees: HashMap::new(), tourne: HashSet::new(), chemins: HashMap::new(), perf: perf.0, reg: perf.1, ia, media: media.0, ordres: media.1, rap: rap.0, rapo: rap.1,
             audio: Default::default(), son: None, batterie: None, catalogue: Default::default(), filtre: String::new(), index: Default::default(), trouvailles: vec![], oubli: None, recents: Default::default(), toutes: false, defile: 0, choix: 0, arme: None, vu_souris: Instant::now(), rythme: 0, survol: None, sortie: None, menage: None, bilan: None, defile_titre: false, gele: None, souris: (i32::MIN, 0), mois: 0, traine: None, tait: None, prise: None, en_jeu: false, anime: false, suivi_souris: false,
         }
@@ -117,7 +118,7 @@ impl Ui {
         if e.is_empty() { return vec![]; } // écran en veille : on garde tout tel quel
         while self.barres.len() < e.len() {
             let h = cree();
-            self.barres.push(Barre { hwnd: h, ecran: 0, rc: RECT::default(), ech: 0.0, s: None, x: 0, y: 0, zones: vec![], visible: false, fond: None, empreinte: 0 });
+            self.barres.push(Barre { hwnd: h, ecran: 0, rc: RECT::default(), ech: 0.0, s: None, x: 0, y: 0, zones: vec![], visible: false, fond: None, bande: Default::default(), empreinte: 0 });
         }
         let trop: Vec<_> = self.barres.drain(e.len()..).map(|b| b.hwnd).collect();
         for (b, (m, rc, ech, _)) in self.barres.iter_mut().zip(e) {
@@ -193,10 +194,12 @@ impl Ui {
                 change = true;
                 self.barres[i].visible = vis;
                 self.barres[i].empreinte = 0;
-                let _ = ShowWindow(self.barres[i].hwnd, if vis { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                // elle apparaît et disparaît en fondu ; une fois transparente, elle est vraiment cachée
+                if vis { let _ = ShowWindow(self.barres[i].hwnd, SW_SHOWNOACTIVATE); }
             }
         }
         for i in 0..self.barres.len() { if self.barres[i].visible { self.maj_fond(i, &l); } }
+        self.lance_bande();
         let jeu = !self.barres.is_empty() && self.barres.iter().all(|b| !b.visible);
         if jeu != self.en_jeu { self.en_jeu = jeu; self.reg.pause.store(jeu, Relaxed); }
         // l'île s'efface dès qu'une appli occupe tout son écran
@@ -206,9 +209,16 @@ impl Ui {
         change
     }
     unsafe fn maj_fond(&mut self, i: usize, l: &[HWND]) {
+        let ag = agrandie(self.barres[i].ecran, l).filter(|_| self.cfg.fond_assorti);
+        if let Some(a) = ag {
+            let h = self.barres[i].hwnd;
+            let q = &mut self.barres[i].bande;
+            if !q.prete(a.0 as isize) { self.relance_teinte(h, 180); return; }
+            if q.age() < 400 { self.relance_teinte(h, 260); }
+        } else { self.barres[i].bande.lache(); }
         let b = &self.barres[i];
         let (rc, res) = (b.rc, ((self.cfg.hauteur + MARGE * 1.5) * b.ech).round() as i32);
-        let f = if let Some(a) = agrandie(b.ecran, l).filter(|_| self.cfg.fond_assorti) {
+        let f = if let Some(a) = ag {
             let mut r = RECT::default();
             let _ = GetWindowRect(a, &mut r);
             // quelques pixels au-dessus de la place réservée : la dernière ligne visible de la fenêtre
@@ -251,7 +261,7 @@ impl Ui {
 
         // on ne redessine que si quelque chose de visible a changé
         let e = graine(&format!("{:.0}|{:.0}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{:?}|{:?}|{:?}", m.cpu, m.ram, m.gpu.map(|x| x as i32), (m.reseau, m.signal), ias, mus.as_ref().map(|m| (&m.titre, m.joue)), hh, dd, sur, self.son, self.actif,
-            self.g.generation, self.clignote.len(), ep.iter().chain(&ouv).map(|a| (&a.cle, self.fens_de(a, ecran).len())).collect::<Vec<_>>(), ics.values().filter(|x| x.is_some()).count(), (self.batterie.map(|b| (b.pct, b.secteur)), self.barres[n].fond, self.ep.iter().map(|a| (self.tourne.contains(&a.cle), a.fens.len(), a.epingle.as_ref().map(|e| e.groupe.clone()))).collect::<Vec<_>>(), self.prise.as_ref().filter(|p| p.actif && p.barre == n).map(|p| (p.cle.clone(), self.souris)))));
+            self.g.generation, self.clignote.len(), ep.iter().chain(&ouv).map(|a| (&a.cle, self.fens_de(a, ecran).len())).collect::<Vec<_>>(), ics.values().filter(|x| x.is_some()).count(), (self.batterie.map(|b| (b.pct, b.secteur)), self.ep.iter().map(|a| (self.tourne.contains(&a.cle), a.fens.len(), a.epingle.as_ref().map(|e| e.groupe.clone()))).collect::<Vec<_>>(), self.prise.as_ref().filter(|p| p.actif && p.barre == n).map(|p| (p.cle.clone(), self.souris)))));
         if e == self.barres[n].empreinte { self.barres[n].s = Some(s); return; }
         self.barres[n].empreinte = e;
 
@@ -423,11 +433,11 @@ impl Ui {
             else { let nom = self.appli(&pr.cle).map(|a| a.nom.clone()).unwrap_or_default(); self.icone(ics.get(&pr.cle).cloned().flatten(), &pr.cle, &nom, r, true, 1.0); }
         }
         self.g.fin(&mut s);
-        if let Some(f) = self.barres[n].fond { let res = ((h + MARGE * 1.5) * ech).round() as i32; let y0 = s.h - res; Gfx::dessous(&mut s, y0, f); }
         let b = &mut self.barres[n];
-        s.montre(b.x, b.y, 255);
+        b.bande.memorise(&mut s);
         b.zones = z;
         b.s = Some(s);
+        self.pose_barre(n);
     }
     unsafe fn fond(&self, c: R, sel: bool, k: f32) { if sel { self.g.rr(R::new(c.x + 1.0, c.y + 5.0 * k, c.w - 2.0, c.h - 10.0 * k), 10.0 * k, bl(0.10)); } }
     unsafe fn fond_widget(&self, r: R, sel: bool, ray: f32) { if sel { self.g.rr(r.inset(1.0), ray - 1.0, bl(0.055)); } }
@@ -858,6 +868,8 @@ impl Ui {
         self.sortie = None;
         if premier { self.menu.ouvert = Some(Instant::now()); }
         self.menu.nb = 0;
+        self.menu.vif = false;
+        if matches!(self.menu.zone, Some(Zone::Epinglee(_) | Zone::Ouverte(_))) && self.cfg.activites { crate::activites::regarde(true); let _ = self.ordres.send(Ordre::Regarde); }
         self.dessine_menu(true);
         let _ = ShowWindow(self.menu.hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(self.menu.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -888,6 +900,8 @@ impl Ui {
         self.menage = None; self.bilan = None; self.mdp = None;
         if self.menu.zone == Some(Zone::Recherche) { self.oubli = Some(Instant::now()); self.trouvailles.clear(); }
         if self.menu.zone.take().is_none() { return; }
+        crate::activites::regarde(false);
+        self.menu.vif = false;
         self.reg.details.store(false, Relaxed);
         for v in self.menu.vignettes.drain(..) { let _ = DwmUnregisterThumbnail(v); }
         self.menu.vdef.clear();
@@ -909,7 +923,8 @@ impl Ui {
             // rapide seulement quand quelque chose bouge vraiment
             let v = if entree || self.defile_titre { 16 } else { 200 };
             if v != self.rythme { self.rythme = v; SetTimer(Some(self.menu.hwnd), T_ANIME, v, None); }
-        } else if entree { self.pose_menu(); }
+        } else if entree { if self.menu.vif { self.dessine_menu(true); } else { self.pose_menu(); } }
+        else if self.menu.vif { if self.rythme != 80 { self.rythme = 80; SetTimer(Some(self.menu.hwnd), T_ANIME, 80, None); } self.dessine_menu(true); }
         else if self.anime { self.anime = false; self.pose_menu(); let _ = KillTimer(Some(self.menu.hwnd), T_ANIME); }
     }
     /// Filet de sécurité : la souris est sur la barre, mais Windows ne l'a pas signalé.
@@ -935,7 +950,10 @@ impl Ui {
         self.alt_rafraichit();
         self.ile_nouvelles();
         self.dessine_barres();
-        if self.menu.zone.is_some() && self.menu.zone != Some(Zone::Musique) && self.traine.is_none() { self.dessine_menu(true); }
+        if self.menu.zone.is_some() && self.menu.zone != Some(Zone::Musique) && self.traine.is_none() {
+            self.dessine_menu(true);
+            if self.menu.vif && !self.anime { self.anime = true; self.rythme = 80; SetTimer(Some(self.menu.hwnd), T_ANIME, 80, None); }
+        }
     }
     /// Appli ouverte, ou qui tourne sans fenêtre.
     fn vivante(&self, a: &Appli) -> bool { !a.fens.is_empty() || self.tourne.contains(&a.cle) }
@@ -996,7 +1014,7 @@ impl Ui {
         self.g.fin(&mut s);
         self.menu.s = Some(s);
         self.pose_menu();
-        if self.menu.vdef.iter().map(|v| v.0).ne(self.menu.vus.iter().copied()) { self.vignettes(); }
+        if self.menu.vdef.iter().map(|v| v.0).ne(self.menu.vus.iter().copied()) || (!self.menu.vdef.is_empty() && self.menu.vpos != (self.menu.x, self.menu.y, (self.menu.w * 10.0) as i32)) { self.vignettes(); }
     }
     fn taille(&self, z: &Zone) -> (f32, f32) {
         match z {
@@ -1018,8 +1036,8 @@ impl Ui {
             Zone::Reseau => { let n = self.sf.lock().unwrap().appareils.len().min(3); (384.0, 300.0 + if self.rap.lock().unwrap().luminosite.is_some() { 38.0 } else { 0.0 } + if n > 0 { 32.0 + n as f32 * 44.0 } else { 0.0 }) }
             Zone::Batterie => (300.0, 134.0),
             Zone::Cachees => { let n = zone::liste().len().max(1); let c = colonnes(n); if zone::liste().is_empty() { (230.0, 52.0) } else { ((c as f32 * 40.0 + 20.0).max(170.0), n.div_ceil(c) as f32 * 40.0 + 38.0) } }
-            Zone::Epinglee(c) | Zone::Ouverte(c) if self.menu.nb == 0 && self.appli(c).map(|a| a.fens.is_empty()).unwrap_or(true) => (230.0, 104.0),
-            Zone::Epinglee(c) | Zone::Ouverte(c) => { let n = self.appli(c).map(|a| a.fens.len()).unwrap_or(1).clamp(1, 5).max(self.menu.nb); (n as f32 * 220.0 + 16.0, 218.0) }
+            Zone::Epinglee(c) | Zone::Ouverte(c) if self.menu.nb == 0 && self.appli(c).map(|a| a.fens.is_empty()).unwrap_or(true) => { let h = self.haut_activites(c); (if h > 0.0 { 300.0 } else { 230.0 }, 104.0 + h) }
+            Zone::Epinglee(c) | Zone::Ouverte(c) => { let n = self.appli(c).map(|a| a.fens.len()).unwrap_or(1).clamp(1, 5).max(self.menu.nb); let (tw, th) = tuile(n); (n as f32 * tw + 16.0, 8.0 + th + self.haut_activites(c) + 50.0) }
         }
     }
 
@@ -1495,6 +1513,9 @@ impl Ui {
         }
         self.g.txt(&dit, R::new(r.x + 10.0, r.bottom() - 26.0, r.w - 20.0, 20.0), 11.0, 500, Al::C, bl(0.65));
     }
+    fn haut_activites(&self, cle: &str) -> f32 { self.appli(cle).map(|a| self.activites(a, None).iter().take(ACTIVITES).map(|x| crate::activites::haut(x) + 6.0).sum()).unwrap_or(0.0) }
+    pub fn menu_zone(&mut self, r: R, a: Action) { self.menu.zones.push((r, a)); }
+    pub fn tire(&self, a: &Action) -> bool { self.traine.as_ref() == Some(a) }
     unsafe fn m_fenetres(&mut self, r: R, p: (f32, f32), cle: &str) {
         let Some(a) = self.appli(cle).cloned() else { return };
         let cb = R::new(r.x + 12.0, r.bottom() - 48.0, r.w - 24.0, 36.0);
@@ -1507,17 +1528,34 @@ impl Ui {
             self.g.txt("Tourne en arrière-plan", R::new(r.x + 18.0, r.y + 29.0, r.w - 36.0, 17.0), 11.0, 500, Al::G, bl(0.55));
         }
         self.menu.zones.push((cb, Action::Quitte(a.cle.clone())));
+        let l = self.activites(&a, None);
+        self.menu.vif = l.iter().any(crate::activites::vif);
+        let mut y = r.bottom() - 50.0 - self.haut_activites(cle);
+        for x in l.iter().take(ACTIVITES) {
+            let c = R::new(r.x + 12.0, y, r.w - 24.0, crate::activites::haut(x));
+            if let Some(f) = a.fens.first() { self.menu.zones.push((c, Action::Fenetre(f.h))); }
+            self.carte_activite(c, p, &a, x);
+            y += c.h + 6.0;
+        }
         // la largeur ne rétrécit pas : la fenêtre suivante vient se placer sous la souris
         self.menu.nb = self.menu.nb.max(a.fens.len().min(5));
+        let (tw, th) = tuile(self.menu.nb);
         for (i, f) in a.fens.iter().take(5).enumerate() {
-            let c = R::new(r.x + 8.0 + i as f32 * 220.0, r.y + 8.0, 220.0, 160.0);
+            let c = R::new(r.x + 8.0 + i as f32 * tw, r.y + 8.0, tw, th);
             let s = c.has(p.0, p.1);
             if s { self.g.rr(c, 12.0, bl(0.09)); }
             self.menu.zones.push((c, Action::Fenetre(f.h)));
             self.g.txt(&f.titre, R::new(c.x + 12.0, c.y + 6.0, c.w - 50.0, 22.0), 12.0, 500, Al::G, bl(0.88));
-            let v = R::new(c.x + 10.0, c.y + 32.0, 200.0, 118.0);
+            let v = R::new(c.x + 10.0, c.y + 32.0, tw - 20.0, th - 42.0);
             self.g.rr(v, 8.0, gris(0.0, 0.35));
-            self.g.txt(&a.nom, v, 12.0, 500, Al::C, bl(0.35));
+            // fenêtre réduite : la pochette du morceau, sinon l'icône
+            if IsIconic(hw(f.h)).as_bool() || crate::activites::essai() {
+                let im = l.iter().find_map(|x| if let crate::activites::Act::Media(m) = x { Some(m.clone()) } else { None });
+                if !(i == 0 && match im { Some(m) => self.grande_pochette(&m, v), None => false }) {
+                    let px = (44.0 * self.menu.ech).round() as i32;
+                    match self.ic.prend(&a, px) { Some(im) => self.g.image(graine(&format!("alt{}", a.cle)) | 1, &im.0, R::new(v.cx() - 22.0, v.cy() - 22.0, 44.0, 44.0), 0.9), None => self.g.txt(&a.nom, v, 12.0, 500, Al::C, bl(0.35)) }
+                }
+            }
             self.menu.vdef.push((f.h, v));
             // croix toujours visible, avec une zone de clic plus large que le dessin
             let b = R::new(c.right() - 36.0, c.y, 36.0, 32.0);
@@ -1595,6 +1633,7 @@ impl Ui {
         for v in self.menu.vignettes.drain(..) { let _ = DwmUnregisterThumbnail(v); }
         let m = &mut self.menu;
         m.vus = m.vdef.iter().map(|v| v.0).collect();
+        m.vpos = (m.x, m.y, (m.w * 10.0) as i32);
         if m.vdef.is_empty() { let _ = ShowWindow(m.vign, SW_HIDE); return; }
         let e = m.ech;
         let (w, h) = ((m.w * e) as i32, (m.h * e) as i32);
@@ -1641,6 +1680,7 @@ impl Ui {
         if GetCursorPos(&mut p).is_ok() { self.souris = (p.x, p.y); }
         if *a == Action::Volume { if let Some(v) = self.part_glisse(a) { self.volume(v); } }
         if *a == Action::Luminosite { if let Some(v) = self.part_glisse(a) { let n = (v * 100.0).round().max(1.0) as u8; let mut e = self.rap.lock().unwrap(); if e.luminosite != Some(n) { e.luminosite = Some(n); let _ = self.rapo.send(rapides::Ordre::Luminosite(n)); } } }
+        if let Action::VolumeDe(c) = a { if let Some(v) = self.part_glisse(a) { crate::activites::regle(c.clone(), crate::activites::Reglage::Volume(v)); } }
         self.dessine_menu(true);
     }
     unsafe fn fin_glisse(&mut self, a: Action) {
@@ -1846,16 +1886,25 @@ impl Ui {
     }
 
     /// Essais : données factices, et images de chaque élément écrites sur le disque.
+    pub unsafe fn menu_demo(&mut self, z: Zone, f: &str) {
+        self.ouvre_menu(0, z);
+        self.dessine_menu(true);
+        ecrit_image(self.menu.s.as_mut().unwrap(), f);
+        self.ferme_menu();
+    }
     pub unsafe fn demo(&mut self, dossier: &str) {
         for i in 0..self.barres.len() {
             self.barres[i].visible = true;
+            self.barres[i].bande.impose(None);
             self.barres[i].empreinte = 0;
             self.dessine_barre(i);
             ecrit_image(self.barres[i].s.as_mut().unwrap(), &format!("{dossier}/barre{i}.bgra"));
-            self.barres[i].fond = Some((31, 31, 31));
+            self.barres[i].bande.impose(Some((31, 31, 31)));
+            self.barres[i].empreinte = 0;
             self.dessine_barre(i);
             ecrit_image(self.barres[i].s.as_mut().unwrap(), &format!("{dossier}/barre_assortie{i}.bgra"));
-            self.barres[i].fond = None;
+            self.barres[i].bande.impose(None);
+            self.barres[i].empreinte = 0;
         }
         let mut l = vec![Zone::Groupe("Jeux".into()), Zone::Demarrer, Zone::Recherche, Zone::Ajouter, Zone::Perf, Zone::Ia, Zone::Musique, Zone::Presse, Zone::Heure, Zone::Son, Zone::Reseau, Zone::Batterie, Zone::Cachees];
         if let Some(a) = self.ouv.first() { l.push(Zone::Ouverte(a.cle.clone())); }
@@ -1884,6 +1933,7 @@ impl Ui {
             ecrit_image(self.menu.s.as_mut().unwrap(), &format!("{dossier}/menu_{n}.bgra"));
             self.ferme_menu();
         }
+        self.activites_demo(dossier);
         self.volet = 0;
         self.menu.zone = Some(Zone::Reseau);
         for (v, n) in [(1u8, "wifi"), (2, "bt"), (1, "mdp")] {
@@ -1927,6 +1977,10 @@ pub unsafe fn glissiere(g: &Gfx, r: R, v: f32, vise: bool, actif: bool) {
     if v > 0.0 { g.rr(R::new(b.x, b.y, (x - b.x).max(e), e), e / 2.0, bl(if actif { 0.95 } else { 0.4 })); }
     if vise { g.rond(x, r.cy(), 9.5, gris(0.0, 0.35)); g.rond(x, r.cy(), 8.0, bl(1.0)); }
 }
+/// Activités montrées au plus sous les aperçus.
+const ACTIVITES: usize = 3;
+/// Case d'une fenêtre dans l'aperçu : plus il y en a, plus elles sont petites.
+fn tuile(n: usize) -> (f32, f32) { if n <= 1 { (300.0, 200.0) } else if n <= 3 { (256.0, 175.0) } else { (220.0, 160.0) } }
 unsafe fn jauge(g: &Gfx, r: R, v: f32) {
     g.rr(r, r.h / 2.0, bl(0.15));
     let w = r.w * (v / 100.0).clamp(0.0, 1.0);
@@ -1984,7 +2038,7 @@ pub unsafe fn presse_papiers(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32:
     g.rr(R::new(x - t * 0.19, y - t * 0.50, t * 0.38, t * 0.22), t * 0.07, c);
     for (k, l) in [(0.02, 0.18), (0.22, 0.10)] { g.trait_((x - t * 0.18, y + t * k), (x + t * l, y + t * k), c, t * 0.085); }
 }
-unsafe fn note(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, joue: bool) {
+pub unsafe fn note(g: &Gfx, x: f32, y: f32, t: f32, c: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F, joue: bool) {
     let l = if joue { [0.45, 0.95, 0.65, 0.35] } else { [0.18; 4] };
     for (i, h) in l.iter().enumerate() { let px = x + (i as f32 - 1.5) * t * 0.27; g.trait_((px, y - h * t / 2.0), (px, y + h * t / 2.0), c, t * 0.13); }
 }

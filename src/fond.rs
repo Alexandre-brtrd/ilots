@@ -988,10 +988,10 @@ pub unsafe fn processus(args: &[String]) {
         }
         let attente = atelier(|a| {
             if !a.parent_proc.is_invalid() && WaitForSingleObject(a.parent_proc, 0) == WAIT_OBJECT_0 { a.active(false); PostQuitMessage(0); return 0.0; }
-            if a.vu.elapsed().as_millis() > 450 { a.vu = Instant::now(); a.surveille(); }
+            if a.vu.elapsed().as_millis() > if a.pause > 0 { 190 } else { 450 } { a.vu = Instant::now(); a.surveille(); }
             if a.depuis.elapsed().as_millis() >= 1000 { a.ips = (a.images as f32 / a.depuis.elapsed().as_secs_f32()).round() as u32; a.images = 0; a.depuis = Instant::now(); }
             // en pause : on ne se réveille que pour regarder si la voie est libre
-            if !a.actif || a.pause > 0 { a.der = Instant::now(); return 0.45; }
+            if !a.actif || a.pause > 0 { a.der = Instant::now(); return 0.2; }
             let pas = a.cadence();
             let e = a.der.elapsed().as_secs_f64();
             if e + 0.0008 >= pas { let dt = e.min(0.25); a.der = Instant::now(); a.image(dt); }

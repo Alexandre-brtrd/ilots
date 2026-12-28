@@ -12,7 +12,7 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 - Disparaît pendant les jeux en plein écran
 - La barre de Windows revient si Îlots s'arrête ou plante
 
-> Version 0.11.0, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
+> Version 0.12.0, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
 
 ## Utilisation
 - Lancer `ilots.exe` : « Oui » installe, « Non » fait un simple essai.
@@ -26,6 +26,8 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 - Logo en couleur : l'appli tourne. Noir et blanc : elle est fermée.
 
 - Survoler une appli en couleur : aperçu de ses fenêtres et bouton « Quitter ».
+- Activités en direct, dans cet aperçu et dans Alt+Tab : musique (pochette, commandes, avancement), appel en cours et sa durée, téléchargement du navigateur, avancement écrit dans le titre de la fenêtre, dernière notification, son de l'appli avec son propre volume. Rien n'est relevé quand aucun aperçu n'est ouvert. Pour les couper : `"activites": false` dans les réglages.
+- La bande unie sous la barre, quand une fenêtre est agrandie, arrive et repart en fondu. La barre aussi, avant et après le plein écran.
 
 ## Groupes et ordre
 - Glisser une icône entre deux autres : la déplacer. Glisser une appli ouverte dans les épingles l'épingle.

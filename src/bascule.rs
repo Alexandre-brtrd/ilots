@@ -21,18 +21,20 @@ pub const T_GARDE: usize = 2;
 const PATIENCE: u32 = 90;
 const OMBRE: f32 = 8.0;
 const MARGE: f32 = 18.0;
+const BANDE: f32 = 28.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Phase { Repos, Attente, Ouvert, Vol }
-struct Case { f: Fen, a: Appli, r: R, v: R, t: isize, op: f32, posee: u8 }
+struct Case { f: Fen, a: Appli, r: R, v: R, t: isize, op: f32, posee: u8, /// Activité en direct, et place gardée pour elle sous l'image.
+    act: Option<crate::activites::Act>, bande: bool }
 pub struct Alt {
     pub hwnd: HWND, pub cadre: HWND, pub vign: HWND, s: Option<Surface>, sc: Option<Surface>, phase: Phase, l: Vec<Case>, sel: usize, cols: usize,
-    ech: f32, x: i32, y: i32, ox: i32, oy: i32, debut: Instant, entre: bool, de: (f32, f32), pos: (f32, f32), mouv: Instant, tic: Instant, souris: (i32, i32), vol: Option<(R, R, Instant)>,
+    ech: f32, x: i32, y: i32, ox: i32, oy: i32, debut: Instant, entre: bool, de: (f32, f32), pos: (f32, f32), mouv: Instant, tic: Instant, souris: (i32, i32), vol: Option<(R, R, Instant)>, vif: Instant,
 }
 impl Alt {
     pub fn new(hwnd: HWND, cadre: HWND, vign: HWND) -> Alt {
         let n = Instant::now();
-        Alt { hwnd, cadre, vign, s: None, sc: None, phase: Phase::Repos, l: vec![], sel: 0, cols: 1, ech: 1.0, x: 0, y: 0, ox: 0, oy: 0, debut: n, entre: false, de: (0.0, 0.0), pos: (0.0, 0.0), mouv: n, tic: n, souris: (0, 0), vol: None }
+        Alt { hwnd, cadre, vign, s: None, sc: None, phase: Phase::Repos, l: vec![], sel: 0, cols: 1, ech: 1.0, x: 0, y: 0, ox: 0, oy: 0, debut: n, entre: false, de: (0.0, 0.0), pos: (0.0, 0.0), mouv: n, tic: n, souris: (0, 0), vol: None, vif: n }
     }
     pub fn contient(&self, h: HWND) -> bool { h == self.hwnd || h == self.cadre || h == self.vign }
 }
@@ -86,10 +88,11 @@ impl Ui {
         self.alt.sel = if arriere { n - 1 } else if courante { 1 % n } else { 0 };
         let app = |f: &Fen| self.ep.iter().chain(&self.ouv).find(|a| a.fens.iter().any(|x| x.h == f.h)).cloned()
             .unwrap_or_else(|| Appli { cle: format!("alt:{}", f.exe.to_lowercase()), nom: radical(&f.exe).to_string(), epingle: None, fens: vec![f.clone()] });
-        let c: Vec<Case> = l.into_iter().map(|f| Case { a: app(&f), f, r: R::new(0.0, 0.0, 0.0, 0.0), v: R::new(0.0, 0.0, 0.0, 0.0), t: 0, op: 0.0, posee: 0 }).collect();
+        let c: Vec<Case> = l.into_iter().map(|f| Case { a: app(&f), f, r: R::new(0.0, 0.0, 0.0, 0.0), v: R::new(0.0, 0.0, 0.0, 0.0), t: 0, op: 0.0, posee: 0, act: None, bande: false }).collect();
         self.alt.l = c;
         self.alt.cols = n;
         self.alt.phase = Phase::Attente;
+        if self.cfg.activites { crate::activites::regarde(true); let _ = self.ordres.send(crate::media::Ordre::Regarde); }
         SetTimer(Some(self.alt.hwnd), T_ATTENTE, PATIENCE, None);
         SetTimer(Some(self.alt.hwnd), T_GARDE, 60, None);
     }
@@ -119,6 +122,7 @@ impl Ui {
         let (tw, th) = (244.0 * k, 180.0 * k);
         let (w, h) = (cols as f32 * tw + 2.0 * MARGE, rangs as f32 * th + 2.0 * MARGE);
         let (pw, ph) = (((w + 2.0 * OMBRE) * ech).round() as i32, ((h + 2.0 * OMBRE) * ech).round() as i32);
+        self.alt_activites();
         let a = &mut self.alt;
         a.cols = cols; a.ech = ech;
         a.x = rc.left + ((rc.right - rc.left) - pw) / 2;
@@ -133,7 +137,9 @@ impl Ui {
             let reste = if li == rangs - 1 { n - li * cols } else { cols };
             let x = OMBRE + MARGE + (cols - reste) as f32 * tw / 2.0 + co as f32 * tw;
             c.r = R::new(x, OMBRE + MARGE + li as f32 * th, tw, th);
-            let z = R::new(c.r.x + 10.0 * k, c.r.y + 10.0 * k, tw - 20.0 * k, th - 20.0 * k - 26.0);
+            // trop petites, les cases gardent toute la place pour l'image
+            c.bande = c.act.is_some() && k >= 0.7;
+            let z = R::new(c.r.x + 10.0 * k, c.r.y + 10.0 * k, tw - 20.0 * k, th - 20.0 * k - 26.0 - if c.bande { BANDE + 5.0 } else { 0.0 });
             c.v = z; c.op = 0.0; c.t = 0; c.posee = 0;
             if IsIconic(hw(c.f.h)).as_bool() { continue; }
             let Ok(t) = DwmRegisterThumbnail(a.vign, hw(c.f.h)) else { continue };
@@ -174,7 +180,21 @@ impl Ui {
         let _ = SetWindowPos(a.vign, Some(HWND_TOPMOST), a.ox, a.oy, vw, vh, if a.l.iter().any(|c| c.t != 0) { f } else { SWP_NOACTIVATE });
         METRO.lance(a.hwnd);
     }
-    /// Panneau, titres et icônes. Redessiné seulement quand une icône finit de charger.
+    /// Ce que fait chaque fenêtre en ce moment.
+    unsafe fn alt_activites(&mut self) {
+        for i in 0..self.alt.l.len() {
+            let v = { let c = &self.alt.l[i]; self.activites(&c.a, Some(&c.f)).into_iter().next() };
+            self.alt.l[i].act = v;
+        }
+    }
+    /// Pendant que le panneau est ouvert : les activités avancent.
+    pub unsafe fn alt_vif(&mut self) {
+        if self.alt.phase != Phase::Ouvert || !self.alt.entre || self.alt.vif.elapsed().as_millis() < 110 { return; }
+        if !self.alt.l.iter().any(|c| c.bande && c.act.as_ref().map(crate::activites::vif).unwrap_or(false)) { return; }
+        self.alt.vif = Instant::now();
+        self.alt_rafraichit();
+    }
+    /// Panneau, titres, icônes et activités.
     unsafe fn alt_dessine(&mut self) {
         let Some(mut s) = self.alt.s.take() else { return };
         let ech = self.alt.ech;
@@ -186,9 +206,15 @@ impl Ui {
             if t == 0 {
                 // fenêtre réduite : pas d'image à montrer, son icône la remplace
                 self.g.rr(v, 9.0, bl(0.055));
-                if let Some(im) = self.ic.prend(&a, pg) { let d = 44.0f32.min(v.h * 0.6); self.g.image(graine(&format!("alt{}", a.cle)) | 1, &im.0, R::new(v.cx() - d / 2.0, v.cy() - d / 2.0, d, d), 0.9); }
+                let m = match &self.alt.l[i].act { Some(crate::activites::Act::Media(m)) => Some(m.clone()), _ => None };
+                if m.map(|m| self.grande_pochette(&m, v)).unwrap_or(false) {} else if let Some(im) = self.ic.prend(&a, pg) { let d = 44.0f32.min(v.h * 0.6); self.g.image(graine(&format!("alt{}", a.cle)) | 1, &im.0, R::new(v.cx() - d / 2.0, v.cy() - d / 2.0, d, d), 0.9); }
             } else { self.g.rr(v, 7.0, gris(0.0, 1.0)); }
             let y = r.bottom() - 32.0;
+            if self.alt.l[i].bande {
+                let q = R::new(r.x + 10.0, y - BANDE - 4.0, r.w - 20.0, BANDE);
+                // l'activité a pu s'arrêter depuis l'ouverture : la place reste, vide
+                if let Some(x) = self.alt.l[i].act.clone() { self.bande_activite(q, &a, &x); }
+            }
             let lt = self.g.largeur(&titre, 12.0, 500).min(r.w - 52.0);
             let x = r.cx() - (lt + 25.0) / 2.0;
             match self.ic.prend(&a, pp) {
@@ -202,6 +228,7 @@ impl Ui {
     }
     pub unsafe fn alt_rafraichit(&mut self) {
         if self.alt.phase != Phase::Ouvert { return; }
+        self.alt_activites();
         self.alt_dessine();
         if self.alt.entre { if let Some(s) = &self.alt.s { s.montre(self.alt.x, self.alt.y, 255); } }
     }
@@ -296,10 +323,22 @@ impl Ui {
         METRO.lance(a.hwnd);
         Some(h)
     }
+    pub unsafe fn alt_demo(&mut self, f: &str) {
+        let l: Vec<(Appli, Fen)> = self.ep.iter().chain(&self.ouv).flat_map(|a| a.fens.iter().map(move |f| (a.clone(), f.clone()))).collect();
+        self.alt.l = l.into_iter().map(|(a, f)| Case { f, a, r: R::new(0.0, 0.0, 0.0, 0.0), v: R::new(0.0, 0.0, 0.0, 0.0), t: 0, op: 0.0, posee: 0, act: None, bande: false }).collect();
+        self.alt.phase = Phase::Attente;
+        self.alt_montre();
+        let d = Instant::now();
+        for _ in 0..20 { self.alt_dessine(); }
+        println!("alt+tab : {:.1} ms par image", d.elapsed().as_secs_f64() * 50.0);
+        ecrit_image(self.alt.s.as_mut().unwrap(), f);
+        self.alt_ferme();
+    }
     pub unsafe fn alt_ferme(&mut self) {
         let a = &mut self.alt;
         METRO.arrete();
         if a.phase == Phase::Repos { return; }
+        if self.menu.zone.is_none() { crate::activites::regarde(false); }
         a.phase = Phase::Repos;
         a.vol = None;
         for t in [T_ATTENTE, T_GARDE] { let _ = KillTimer(Some(a.hwnd), t); }

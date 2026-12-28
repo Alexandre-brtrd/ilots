@@ -14,7 +14,12 @@ impl Morceau {
         if self.duree > 0.0 { p.min(self.duree) } else { p }
     }
 }
-pub enum Ordre { Pause, Suivant, Precedent, Va(f64) }
+pub enum Ordre { Pause, Suivant, Precedent, Va(f64), /// Une appli précise : 0 pause, 1 précédent, 2 suivant.
+    Pour(String, u8), /// Un aperçu s'ouvre : relever tout de suite.
+    Regarde }
+static TOUTES: Mutex<Vec<Morceau>> = Mutex::new(vec![]);
+/// Toutes les lectures en cours, pas seulement celle que suit Windows. Tenu à jour pendant qu'un aperçu est ouvert.
+pub fn toutes() -> Vec<Morceau> { TOUTES.lock().unwrap().clone() }
 pub type Partage = Arc<Mutex<Option<Morceau>>>;
 
 pub fn demarre(reveil: impl Fn() + Send + 'static) -> (Partage, Sender<Ordre>) {
@@ -29,6 +34,7 @@ fn boucle(p: Partage, rx: Receiver<Ordre>, reveil: impl Fn()) {
     let mut g: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
     // pochette du morceau en cours : (titre, essais, image). Certaines applis l'envoient en retard, ou redonnent d'abord celle du morceau d'avant : on relit deux fois
     let mut po: (String, u32, Option<(u64, Arc<Img>)>) = Default::default();
+    let mut autres: std::collections::HashMap<String, (String, Option<(u64, Arc<Img>)>)> = Default::default();
     loop {
         if g.is_none() { g = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|a| a.join()).ok(); }
         let s = g.as_ref().and_then(|g| g.GetCurrentSession().ok());
@@ -49,12 +55,33 @@ fn boucle(p: Partage, rx: Receiver<Ordre>, reveil: impl Fn()) {
             drop(v);
             if change { reveil(); }
         }
+        if crate::activites::actif() {
+            let mut l = vec![];
+            for s in g.as_ref().and_then(|g| g.GetSessions().ok()).into_iter().flatten() {
+                let Ok(mut m) = lit(&s) else { continue };
+                if m.titre.is_empty() { continue; }
+                let cle = format!("{}|{}", m.titre, m.artiste);
+                let v = autres.entry(m.appli.clone()).or_default();
+                if v.0 != cle || v.1.is_none() { *v = (cle, unsafe { image(&s) }.map(|i| (crate::util::graine_px(&i.px), Arc::new(i)))); }
+                m.pochette = v.1.clone();
+                l.push(m);
+            }
+            *TOUTES.lock().unwrap() = l;
+        } else if !autres.is_empty() { autres.clear(); TOUTES.lock().unwrap().clear(); }
         match rx.recv_timeout(Duration::from_millis(if s.is_some() { 700 } else { 2000 })) {
+            Ok(Ordre::Regarde) => {}
+            Ok(Ordre::Pour(id, k)) => {
+                if let Some(s) = g.as_ref().and_then(|g| g.GetSessions().ok()).into_iter().flatten().find(|s| s.SourceAppUserModelId().map(|x| x.to_string() == id).unwrap_or(false)) {
+                    let _ = match k { 0 => s.TryTogglePlayPauseAsync(), 1 => s.TrySkipPreviousAsync(), _ => s.TrySkipNextAsync() }.and_then(|a| a.join());
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
             Ok(o) => if let Some(s) = s {
                 let _ = match o {
                     Ordre::Pause => s.TryTogglePlayPauseAsync().and_then(|a| a.join()),
                     Ordre::Suivant => s.TrySkipNextAsync().and_then(|a| a.join()),
                     Ordre::Precedent => s.TrySkipPreviousAsync().and_then(|a| a.join()),
+                    Ordre::Pour(..) | Ordre::Regarde => Ok(false),
                     Ordre::Va(x) => s.TryChangePlaybackPositionAsync((x * 1e7) as i64).and_then(|a| a.join()),
                 };
                 std::thread::sleep(Duration::from_millis(120));
