@@ -12,10 +12,12 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 - Disparaît pendant les jeux en plein écran
 - La barre de Windows revient si Îlots s'arrête ou plante
 
-> Version 0.13.0, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
+> Version 1.0.0, projet jeune : testé sur un seul PC portable. L'affichage sur deux écrans n'a pas encore été vérifié en conditions réelles. L'exécutable n'est pas signé.
 
 ## Utilisation
 - Lancer `ilots.exe` : « Oui » installe, « Non » fait un simple essai.
+- Les deux curseurs, près de l'heure : le panneau de contrôle. L'île, les fonds animés, le menu Démarrer, la recherche, Alt+Tab, le presse-papiers, les applis cachées et les activités en direct s'y allument et s'y éteignent d'un clic. On y trouve aussi tous les réglages, et de quoi quitter.
+- « Îlots » dans le menu Démarrer de Windows, pendant qu'elle tourne : ouvre les réglages.
 - Clic droit sur l'heure : réglages, dossier des IA, brancher Claude Code, quitter, désinstaller.
 - Clic droit sur une appli : épingler, détacher, déplacer, fermer. Clic du milieu : nouvelle fenêtre.
 - Molette sur le son : volume.
@@ -45,21 +47,23 @@ Loupe ou Win+S : applis, paramètres de Windows, fichiers et dossiers du dossier
 Une pilule noire en haut au centre de l'écran principal.
 
 - Au repos, une simple barrette. Survolée (ou cliquée), elle s'ouvre : musique avec pochette, avancement et commandes, minuteur (1, 5, 10, 25 ou 50 min), et quatre boutons : couper le micro, capture d'écran, rester éveillé, mode sombre. Sans musique, elle montre l'heure et la date.
-- Cinq pages, qu'on fait défiler en glissant sur le côté (souris, deux doigts sur le pavé tactile, molette, ou les points du bas) :
+- Six pages, qu'on fait défiler en glissant sur le côté (souris, deux doigts sur le pavé tactile, molette, ou les points du bas) :
   1. l'accueil ;
   2. la météo : maintenant, les prochaines heures, les cinq jours suivants. Il faut d'abord choisir une ville ou « Utiliser ma position ». Données [Open-Meteo](https://open-meteo.com) (CC BY 4.0) : la ville cherchée et ses coordonnées lui sont envoyées, rien d'autre. La position de Windows est arrondie à un kilomètre environ avant l'envoi ;
-  3. les notifications de Windows : les lire, les effacer, ouvrir l'appli. Rien n'est écrit sur le disque ;
-  4. le fond d'écran animé : l'allumer, l'éteindre, en changer, voir ce qu'il consomme ;
-  5. les réglages : ce qu'elle annonce, ses quatre boutons, sa taille, ouverture au survol ou au clic, °C ou °F.
+  3. le Pomodoro : 25 min de travail, 5 min de pause, et une longue pause de 15 min après quatre sessions ;
+  4. les notifications de Windows : les lire, les effacer, ouvrir l'appli. Rien n'est écrit sur le disque ;
+  5. le fond d'écran animé : l'allumer, l'éteindre, en changer, voir ce qu'il consomme ;
+  6. les réglages : ce qu'elle annonce, ses quatre boutons, sa taille, ouverture au survol ou au clic, °C ou °F.
 - La molette sur une durée du minuteur la change.
+- Pomodoro : durées réglables avec − et + ou la molette, enchaînement automatique, bilan du jour. Pendant le travail, l'île retient ses annonces de notifications, de musique et de copies ; les notifications restent dans leur page. Il continue en plein écran et reprend après un redémarrage.
 - Elle reste dépliée tant que de la musique joue ou qu'un minuteur tourne, et signale par une icône le micro ou la caméra en cours d'utilisation, et « rester éveillé ».
 - Elle s'étire d'elle-même pour annoncer le volume (à la place de la bulle de Windows), le chargeur, la batterie faible, une copie, un nouveau morceau, un changement de réseau, le verrouillage des majuscules, la limite Claude à 80 et 95 %, et la fin du minuteur.
 - Elle disparaît dès qu'une appli est en plein écran ou agrandie sur cet écran. Le minuteur continue et sonne quand même.
-- Clic droit sur l'heure ou sur l'île : la retirer, ou la garder par-dessus une fenêtre agrandie (`ile`, `ile_agrandie` dans les réglages). La molette sur l'île règle le volume.
+- Clic droit sur l'heure ou sur l'île : la retirer, ou la garder par-dessus une fenêtre agrandie (`ile`, `ile_agrandie` dans les réglages). Éteinte, elle met le Pomodoro en pause et laisse l'écran se mettre en veille ; un minuteur lancé sonne quand même. La molette sur l'île règle le volume.
 
 ## Fonds d'écran animés
 
-Éteints au départ. On les allume depuis l'île (4e page) ; la galerie s'ouvre de là, ou par un clic droit sur l'heure.
+Éteints au départ. On les allume depuis l'île (5e page) ; la galerie s'ouvre de là, ou par un clic droit sur l'heure.
 
 - Fichiers : MP4, MOV, MKV, WebM, AVI, WMV, MPEG, 3GP, GIF, images, ou un dossier entier, déposés dans la galerie ou sur l'île. C'est Windows qui décode : HEVC, AV1 et VP9 peuvent demander une extension gratuite du Microsoft Store. Les fichiers restent où ils sont, rien n'est copié.
 - Onze fonds en caractères colorés : Vagues ASCII, Aurore boréale, Coulée de lave, Trou noir, Néon sous la pluie, Lune et cerisier, Bassin de koïs, Méduses, Phare dans la brume, Sous-bois aux lucioles, Dunes au crépuscule. Réglages : intensité, taille des caractères, vitesse, teinte. « Vagues ASCII » s'inspire du reel « ASCII Waves » de leo.code.art.
@@ -100,6 +104,22 @@ Toutes les 10 minutes, Îlots lance `claude -p /usage` et en lit les pourcentage
 Dans le dossier `ia` (clic droit sur l'heure), copier `exemple.json`, passer `actif` à `true`, puis indiquer
 soit un `fichier` JSON à lire, soit une `commande` qui écrit du JSON. `limites` dit où trouver chaque pourcentage.
 
+## Organisation du code
+Dans `src/`, chaque dossier ne connaît que ceux qui le précèdent :
+
+| Dossier | Rôle |
+|---|---|
+| `socle` | textes, dates, fichiers, réglages |
+| `systeme` | Windows, un sujet par fichier : fenêtres, clavier, processus, zone cachée, installation |
+| `applis` | fenêtres ouvertes, épingles, groupes, icônes |
+| `releves` | ce qui se mesure ou s'écoute, un fil par source : performances, IA, musique, météo, Wi-Fi... |
+| `dessin` | Direct2D, boutons, curseurs, pictogrammes |
+| `fond` | le sous-processus des fonds animés et sa galerie |
+| `barre`, `menus`, `bascule`, `ile` | ce qui se voit ; chaque vue reçoit ses données et son propre état, jamais ceux des autres |
+| `app` | relie le tout : messages de Windows, clics, survol, écrans |
+
+`ilots.exe --demo dossier` dessine tous les écrans avec des données factices. `cargo test` vérifie les calculs.
+
 ## Compiler
 Avec Rust installé : `cargo build --release`. Les versions sont produites pour la cible `x86_64-pc-windows-gnu` ; `windres` (MinGW) ajoute l'icône et le manifeste.
 
@@ -107,7 +127,8 @@ Avec Rust installé : `cargo build --release`. Les versions sont produites pour 
 Voir [LICENCES-TIERS.md](LICENCES-TIERS.md).
 
 ## Réglages, clavier et reprise
-- Clic droit sur l'heure, « Réglages… » : interrupteurs et curseurs, appliqués tout de suite. Le fichier `config.json` reste accessible depuis cette page.
+- Panneau de contrôle, « Tous les réglages », ou clic droit sur l'heure : interrupteurs et curseurs, appliqués tout de suite. Le fichier `config.json` reste accessible depuis cette page.
+- « Lancer au démarrage de Windows » est dans cette page. L'état affiché tient compte du Gestionnaire des tâches.
 - Win+T : parcourir la barre avec les flèches, Entrée pour ouvrir, Échap pour sortir.
 - Alt+Tab : Suppr ou clic du milieu ferme la fenêtre choisie sans quitter le panneau.
 - Menu du son : un volume par appli.
