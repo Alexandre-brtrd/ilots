@@ -16,6 +16,8 @@ pub const CLASSE_MENU: PCWSTR = w!("IlotsMenu");
 pub const CLASSE_VIGNETTES: PCWSTR = w!("IlotsVignettes");
 pub const CLASSE_ALT: PCWSTR = w!("IlotsAlt");
 pub const CLASSE_ILE: PCWSTR = w!("IlotsIle");
+/// Écran de veille : le fond, et ce qui change par-dessus.
+pub const CLASSE_REPOS: PCWSTR = w!("IlotsRepos");
 pub const CLASSE_PRESSE: PCWSTR = w!("IlotsPresse");
 /// Même nom que la barre de Windows : les applis y envoient leur icône.
 pub const CLASSE_ZONE: PCWSTR = w!("Shell_TrayWnd");
@@ -24,7 +26,7 @@ pub const CLASSE_FOND: PCWSTR = w!("IlotsFond");
 pub const CLASSE_TOILE: PCWSTR = w!("IlotsToile");
 pub const CLASSE_GALERIE: PCWSTR = w!("IlotsGalerie");
 
-// ---- messages : prochain numéro libre, +28 ----
+// ---- messages : prochain numéro libre, +30 ----
 /// Fil du crochet clavier : repose le crochet.
 pub const M_REPOSE: u32 = WM_APP;
 /// Centre et menu : un relevé a changé.
@@ -60,6 +62,9 @@ pub const WM_CLAVIER: u32 = WM_APP + 25;
 pub const WM_FOND_ALLUME: u32 = WM_APP + 26;
 /// Centre : une seconde copie vient d'être lancée, on montre les réglages.
 pub const WM_REGLAGES: u32 = WM_APP + 27;
+pub const WM_REPOS_TIC: u32 = WM_APP + 28;
+/// Centre : une touche vient de mettre fin à l'écran de veille.
+pub const WM_REPOS: u32 = WM_APP + 29;
 
 // ---- ordres aux fonds (6 : libre) ----
 pub const ACTIVE: usize = 1;

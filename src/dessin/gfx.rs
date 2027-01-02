@@ -120,6 +120,14 @@ impl Gfx {
     pub unsafe fn rogne(&self, r: R) { self.rt.PushAxisAlignedClip(&r.d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); }
     pub unsafe fn derogne(&self) { self.rt.PopAxisAlignedClip(); }
 
+    /// Ce qui suit se dessine à partir de (x, y), agrandi `k` fois. Rend la vue d'avant, pour `rend_vue`.
+    pub unsafe fn loupe(&self, x: f32, y: f32, k: f32) -> Matrix3x2 {
+        let mut m = Matrix3x2::default();
+        self.rt.GetTransform(&mut m);
+        self.rt.SetTransform(&Matrix3x2 { M11: m.M11 * k, M12: 0.0, M21: 0.0, M22: m.M22 * k, M31: m.M31 + x * m.M11, M32: m.M32 + y * m.M22 });
+        m
+    }
+    pub unsafe fn rend_vue(&self, m: Matrix3x2) { self.rt.SetTransform(&m); }
     pub unsafe fn rr(&self, r: R, ray: f32, c: D2D1_COLOR_F) {
         self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d(), radiusX: ray, radiusY: ray }, self.c(c));
     }
@@ -239,6 +247,8 @@ impl Gfx {
         let _ = l.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
     }
+    /// Une image qui ne servira plus.
+    pub fn oublie(&mut self, cle: u64) { self.bmps.remove(&cle); }
     /// Oublie les très grandes plaques : elles ne servent qu'à Alt+Tab.
     pub fn allege(&mut self) { self.plaques.retain(|_, p| p.len() <= 4 << 20); }
     /// Dessine l'image `cle` du cache ; `f` ne la fabrique que si elle n'y est pas.

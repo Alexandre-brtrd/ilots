@@ -21,6 +21,7 @@ pub unsafe fn seconde() {
     }
     let jeu = avec(|u| { u.bat(n); u.en_jeu }).unwrap_or(true);
     accorde(false);
+    seconde_repos(n);
     if !jeu { zone_cachee::devant(); barre_windows::recache(); }
     veille_gardien();
 }
@@ -42,7 +43,7 @@ impl Ui {
             self.rafraichit();
             self.allege();
         }
-        VEILLE.ile.store(self.ile.visible, Relaxed);
+        VEILLE.ile.store(self.ile.visible || self.repos.ouverte(), Relaxed);
         VEILLE.presse.store(self.cfg.presse_papiers, Relaxed);
         // en jeu, la touche Windows reste celle de Windows
         let c = &self.cfg;
@@ -110,7 +111,7 @@ impl Ui {
 pub unsafe fn absence() {
     let a = hors(|h| h.verrou.get() || h.eteint.get());
     if hors(|h| h.absent.replace(a)) == a { return; }
-    if a { avec(|u| { u.fin_clavier(); u.ferme_menu(); }); }
+    if a { fin_repos(false); avec(|u| { u.fin_clavier(); u.ferme_menu(); }); }
     VEILLE.absent.store(a, Relaxed);
     if a { return; }
     crochet::remet_a_zero();

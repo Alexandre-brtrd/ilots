@@ -30,12 +30,15 @@ struct Crochet {
     win: AtomicBool, e: AtomicBool, s: AtomicBool, t: AtomicBool, alt_tab: AtomicBool, volume: AtomicBool, parcours: AtomicBool,
     // frappe en cours
     seule: AtomicBool, e_pris: AtomicBool, s_pris: AtomicBool, t_pris: AtomicBool, alt_ouvert: AtomicBool, avalee: AtomicU32,
+    // écran de veille : gardé, et touche qui l'a fermé
+    garde: AtomicBool, reveil: AtomicU32,
 }
 const NON: AtomicBool = AtomicBool::new(false);
 static K: Crochet = Crochet {
     cible: AtomicIsize::new(0), fil: AtomicU32::new(0),
     win: NON, e: NON, s: NON, t: NON, alt_tab: NON, volume: NON, parcours: NON,
     seule: NON, e_pris: NON, s_pris: NON, t_pris: NON, alt_ouvert: NON, avalee: AtomicU32::new(0),
+    garde: NON, reveil: AtomicU32::new(0),
 };
 /// Touche sans effet : glissée au bon moment, elle empêche Windows d'ouvrir son menu et les applis leur barre de menus.
 const NEUTRE: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
@@ -45,10 +48,17 @@ pub fn veut(v: Voulu) {
 }
 /// La barre est parcourue au clavier : flèches, Entrée et Échap sont pour elle.
 pub fn parcours(oui: bool) { K.parcours.store(oui, Relaxed); }
+/// L'écran de veille est affiché : la première touche le ferme, sans arriver à l'appli cachée dessous.
+pub fn garde(oui: bool) { K.garde.store(oui, Relaxed); }
+/// Volume et lecture : elles ne mettent pas fin à la veille.
+fn de_musique(v: VIRTUAL_KEY) -> bool { (VK_VOLUME_MUTE.0..=VK_MEDIA_PLAY_PAUSE.0).contains(&v.0) }
+/// Une touche ou un bouton est enfoncé, musique à part : au cas où Windows aurait retiré notre crochet.
+pub unsafe fn touche_tenue() -> bool { (1..255u16).map(VIRTUAL_KEY).any(|v| !de_musique(v) && enfoncee(v)) }
 /// Retour de verrouillage ou de veille : plus rien d'enfoncé, et un crochet tout neuf (Windows retire en silence celui qu'il a trouvé trop lent).
 pub fn remet_a_zero() {
-    for b in [&K.t_pris, &K.parcours, &K.e_pris, &K.s_pris, &K.seule, &K.alt_ouvert] { b.store(false, Relaxed); }
+    for b in [&K.t_pris, &K.parcours, &K.e_pris, &K.s_pris, &K.seule, &K.alt_ouvert, &K.garde] { b.store(false, Relaxed); }
     K.avalee.store(0, Relaxed);
+    K.reveil.store(0, Relaxed);
     unsafe { let _ = PostThreadMessageW(K.fil.load(Relaxed), M_REPOSE, WPARAM(0), LPARAM(0)); }
 }
 pub fn demarre(h: isize) {
@@ -76,6 +86,7 @@ unsafe extern "system" fn clavier(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n == 0 {
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
         let (v, bas) = (VIRTUAL_KEY(k.vkCode as u16), matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN));
+        if reveille(k, v, bas) { return LRESULT(1); }
         if volume(v, bas) || parcourt(v, bas) || alt_tab(k, v, bas) { return LRESULT(1); }
         // pour la touche Windows, les frappes simulées (dont les nôtres) ne comptent pas
         if k.flags.0 & LLKHF_INJECTED.0 == 0 {
@@ -86,6 +97,18 @@ unsafe extern "system" fn clavier(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     CallNextHookEx(None, n, w, l)
 }
 // Chaque fonction rend vrai si la touche est pour nous : elle ne va pas plus loin.
+unsafe fn reveille(k: &KBDLLHOOKSTRUCT, v: VIRTUAL_KEY, bas: bool) -> bool {
+    // tenue enfoncée, elle se répète : on l'avale jusqu'à son relâchement
+    if K.reveil.load(Relaxed) == k.vkCode { if !bas { K.reveil.store(0, Relaxed); } return true; }
+    if !K.garde.load(Relaxed) { return false; }
+    if de_musique(v) { return false; }
+    // relâchement d'une touche enfoncée avant la veille : il doit arriver
+    if !bas { return false; }
+    K.garde.store(false, Relaxed);
+    K.reveil.store(k.vkCode, Relaxed);
+    envoie(WM_REPOS, 0);
+    true
+}
 unsafe fn volume(v: VIRTUAL_KEY, bas: bool) -> bool {
     if !K.volume.load(Relaxed) { return false; }
     let n = match v { VK_VOLUME_MUTE => 1, VK_VOLUME_DOWN => 2, VK_VOLUME_UP => 3, _ => 0 };

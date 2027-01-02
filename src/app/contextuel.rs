@@ -20,7 +20,7 @@ enum Entree {
     /// Nom vide : le groupe est dissous.
     Renomme(&'static str),
     Ferme,
-    Gestionnaire, Reglages, Relit, Claude, DossierIa, Branche, Fonds,
+    Gestionnaire, Reglages, Relit, Claude, DossierIa, Branche, Fonds, Repos,
     /// Bascule un réglage.
     Regle(fn(&mut Config) -> &mut bool),
     Demarrage, Desinstalle, Quitte,
@@ -141,6 +141,7 @@ unsafe fn lignes_barre(o: &mut Lignes, c: &Config) {
     o.coche("Île en haut de l'écran", c.ile, E::Regle(|c| &mut c.ile));
     if c.ile { o.coche("Garder l'île par-dessus une fenêtre agrandie", c.ile_agrandie, E::Regle(|c| &mut c.ile_agrandie)); }
     o.pose("Fonds d'écran animés…", E::Fonds);
+    o.pose("Écran de veille…", E::Repos);
     o.coche("Îlots groupés au centre", c.centree, E::Regle(|c| &mut c.centree));
     o.trait_();
     o.pose("Lancer Claude Code", E::Claude);
@@ -185,6 +186,7 @@ unsafe fn fait(e: Entree, a: Option<&Appli>, groupe: &str, h: HWND) {
         E::Ferme => for f in a.iter().flat_map(|a| &a.fens) { ferme_fenetre(f.h); },
         E::Gestionnaire => execute(Action::Gestionnaire),
         E::Reglages => montre_reglages(),
+        E::Repos => montre_page_repos(),
         E::Relit => relit(),
         E::Claude => execute(Action::Terminal),
         E::DossierIa => lance(dossier().join("ia").display().to_string(), String::new()),

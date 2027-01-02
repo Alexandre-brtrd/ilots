@@ -6,9 +6,10 @@ mod divers;
 mod lanceur;
 mod perf;
 pub mod reglages;
+pub mod repos;
 mod reseau;
 mod son;
-pub use {apercu::*, lanceur::*, perf::*, reseau::*};
+pub use {apercu::*, lanceur::*, perf::*, repos::{Choix, Page as PageRepos}, reseau::*};
 use crate::socle::config::Epingle;
 use crate::applis::*;
 use crate::releves::{self, Contexte};
@@ -42,6 +43,8 @@ pub enum Action {
     Reglage(usize), Regle(usize), Fichier,
     /// Panneau de contrôle : interrupteur, page de réglages, et arrêt en deux clics.
     Controle(usize), Reglages, Arret,
+    /// Écran de veille : un de ses réglages, et leur page.
+    Repos(Choix), PageRepos,
     /// La croix de la page de réglages.
     Referme,
     Terminal, Cachee(isize, u32), Mois(i32),
@@ -53,16 +56,16 @@ impl Action {
         match self {
             Rien | Volet(_) | Appareil(_) | Decouvre | Associe(_) | Wifi(_) | Valide | Oeil | Toutes | Choisit(_) | Recopie(_) | Efface(_) | EffaceTout | Quitte(_)
             | Menage | Coche(_) | Balaie | Reglage(_) | Regle(_) | Media(..) | MuetDe(_) | VolumeDe(_) | Pause | Suivant | Precedent | Position | Volume
-            | Luminosite | Muet | Mois(_) | Ferme(_) | Controle(_) => false,
+            | Luminosite | Muet | Mois(_) | Ferme(_) | Controle(_) | Repos(_) => false,
             // attend une confirmation, et ferme elle-même ensuite
             Energie(_) | Arret => false,
             Tuile(i) => *i > 2,
             Clic(z) => !matches!(z, Zone::Cachees | Zone::Presse | Zone::Controle | Zone::Groupe(_)),
-            Fenetre(_) | Ouvre(_) | Gestionnaire | Fichier | Terminal | Lance(_) | Cachee(..) | Reglages | Referme => true,
+            Fenetre(_) | Ouvre(_) | Gestionnaire | Fichier | Terminal | Lance(_) | Cachee(..) | Reglages | PageRepos | Referme => true,
         }
     }
     /// Se règle en glissant, pas en cliquant.
-    pub fn se_glisse(&self) -> bool { matches!(self, Action::Volume | Action::Position | Action::Luminosite | Action::VolumeDe(_) | Action::Regle(_)) }
+    pub fn se_glisse(&self) -> bool { matches!(self, Action::Volume | Action::Position | Action::Luminosite | Action::VolumeDe(_) | Action::Regle(_) | Action::Repos(Choix::Curseur(_))) }
 }
 
 /// La fenêtre des menus. Il n'y en a qu'une : passer d'un élément à l'autre change son contenu.
@@ -98,7 +101,7 @@ impl Menu {
     pub fn contenu(&mut self) -> Option<&mut Contenu> { self.ouvert.as_mut().map(|o| &mut o.contenu) }
     /// Reste ouvert jusqu'à un clic ailleurs, pour laisser taper.
     pub fn fige(&self) -> bool { self.ouvert.as_ref().is_some_and(|o| o.contenu.fige()) }
-    pub fn vient_de_s_ouvrir(&self) -> bool { self.est(&Zone::Reglages) && self.entree.is_some_and(|t| t.elapsed().as_millis() < 700) }
+    pub fn vient_de_s_ouvrir(&self) -> bool { (self.est(&Zone::Reglages) || self.est(&Zone::Repos)) && self.entree.is_some_and(|t| t.elapsed().as_millis() < 700) }
     /// Point de l'écran, dans le repère du dessin.
     pub fn ici(&self, p: (i32, i32)) -> (f32, f32) { ((p.0 - self.x) as f32 / self.ech, (p.1 - self.y) as f32 / self.ech) }
     /// La bande entre la barre et le menu compte comme le menu, pour pouvoir y monter.
@@ -122,6 +125,7 @@ pub enum Contenu {
     Presse { defile: usize }, Cachees, Reseau(Reseau),
     /// `differe` : un réglage ne s'appliquera qu'à la fermeture.
     Reglages { differe: bool },
+    Repos(Box<PageRepos>),
     /// `arme` : « Quitter » attend un second clic.
     Controle { arme: bool },
 }
@@ -147,6 +151,7 @@ impl Contenu {
             Zone::Batterie => Contenu::Batterie,
             Zone::Heure => Contenu::Heure { mois: 0 },
             Zone::Reglages => Contenu::Reglages { differe: false },
+            Zone::Repos => Contenu::Repos(Default::default()),
             Zone::Controle => Contenu::Controle { arme: false },
         }
     }
@@ -174,6 +179,7 @@ impl Contenu {
             Contenu::Cachees => divers::taille_cachees(),
             Contenu::Reseau(r) => r.taille(cx),
             Contenu::Reglages { .. } => reglages::taille(),
+            Contenu::Repos(_) => repos::taille(),
             Contenu::Controle { .. } => controle::taille(),
         }
     }
@@ -193,10 +199,11 @@ impl Contenu {
             Contenu::Cachees => divers::cachees(toile, cx, r),
             Contenu::Reseau(x) => x.dessine(toile, cx, r),
             Contenu::Reglages { differe } => reglages::dessine(toile, cx, r, *differe),
+            Contenu::Repos(p) => p.dessine(toile, cx, r),
             Contenu::Controle { arme } => controle::dessine(toile, cx, r, *arme),
         }
     }
-    pub fn fige(&self) -> bool { match self { Contenu::Lanceur(_) | Contenu::Reglages { .. } => true, Contenu::Reseau(r) => r.mdp.is_some(), _ => false } }
+    pub fn fige(&self) -> bool { match self { Contenu::Lanceur(_) | Contenu::Reglages { .. } | Contenu::Repos(_) => true, Contenu::Reseau(r) => r.mdp.is_some(), _ => false } }
     /// Quelque chose y bouge en permanence.
     pub fn vif(&self) -> bool {
         match self {
@@ -230,7 +237,7 @@ impl Contenu {
         match self {
             Contenu::Lanceur(l) => l.tape(c, cx),
             Contenu::Reseau(r) => r.tape(c),
-            Contenu::Reglages { .. } if c == '\u{1b}' => Frappe::Ferme,
+            Contenu::Reglages { .. } | Contenu::Repos(_) if c == '\u{1b}' => Frappe::Ferme,
             _ => Frappe::Rien,
         }
     }

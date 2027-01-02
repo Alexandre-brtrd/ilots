@@ -50,7 +50,7 @@ impl Ui {
         VEILLE.jeu.store(self.en_jeu, Relaxed);
         // l'île s'efface dès qu'une appli occupe tout son écran
         let cede = |b: &&Barre| self.cfg.ile_agrandie || agrandie(b.ecran, &l).is_none();
-        let ecran = self.barres.first().filter(|b| b.visible && !pe[0]).filter(cede).map(|b| (b.rc, b.ech));
+        let ecran = self.barres.first().filter(|b| b.visible && !pe[0] && !self.repos.ouverte()).filter(cede).map(|b| (b.rc, b.ech));
         let (i, g, cx) = self.vue_ile();
         i.place(g, &cx, ecran);
         if change { self.ferme_menu(); }
@@ -79,6 +79,7 @@ impl Ui {
         if !(menu && f.is_some() && b.teinte.is_some()) { b.teinte = f; }
     }
     pub unsafe fn au_dessus(&self) {
+        if self.repos.ouverte() { return; }
         if self.ile.visible { au_dessus(self.ile.hwnd, SET_WINDOW_POS_FLAGS(0)); }
         for b in self.barres.iter().filter(|b| b.visible) { au_dessus(b.hwnd, SET_WINDOW_POS_FLAGS(0)); }
     }

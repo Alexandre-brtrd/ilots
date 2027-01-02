@@ -135,6 +135,11 @@ pub unsafe fn peint_icone(g: &mut Gfx, nb: bool, i: Option<&Paire>, cle: &str, n
     }
 }
 
+pub fn degres(cx: &Contexte, c: f64) -> String {
+    let v = if cx.cfg.fahrenheit { c * 1.8 + 32.0 } else { c }.round();
+    format!("{}°", if v == 0.0 { 0.0 } else { v }).replace('-', "\u{2212}")
+}
+
 // ---- saisie ----
 /// Texte en cours de frappe. Entrée et Échap restent à l'appelant.
 #[derive(Clone, Default, PartialEq, Debug)]

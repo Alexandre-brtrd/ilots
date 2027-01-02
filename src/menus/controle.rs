@@ -3,8 +3,10 @@ use super::*;
 use crate::socle::{config::Config, formats::virg};
 
 type Champ = fn(&mut Config) -> &mut bool;
-/// Les deux grands interrupteurs, puis les fonctions de la barre.
-const GRANDS: [(&str, Champ); 2] = [("Île dynamique", |c| &mut c.ile), ("Fonds d'écran animés", |c| &mut c.fond)];
+/// Les trois grands interrupteurs, puis les fonctions de la barre.
+const GRANDS: [(&str, Champ); 3] = [("Île dynamique", |c| &mut c.ile), ("Fonds d'écran animés", |c| &mut c.fond), ("Écran de veille", |c| &mut c.repos.actif)];
+/// Seul grand à avoir sa page : sa carte l'ouvre, son interrupteur l'allume.
+const REPOS: usize = 2;
 const PETITS: [(&str, Champ); 6] = [
     ("Menu Démarrer", |c| &mut c.menu_demarrer), ("Recherche", |c| &mut c.recherche),
     ("Alt+Tab", |c| &mut c.alt_tab), ("Presse-papiers", |c| &mut c.presse_papiers),
@@ -16,11 +18,12 @@ const L: f32 = 344.0;
 const GRAND: f32 = 58.0;
 const PETIT: f32 = 36.0;
 const HAUT_GRANDS: f32 = 46.0;
-const HAUT_PETITS: f32 = HAUT_GRANDS + 2.0 * (GRAND + 8.0) + 28.0;
+const HAUT_PETITS: f32 = HAUT_GRANDS + 3.0 * (GRAND + 8.0) + 28.0;
 pub fn taille() -> (f32, f32) { (L, HAUT_PETITS + 3.0 * (PETIT + 8.0) + 56.0) }
 
 fn detail(cx: &Contexte, i: usize) -> String {
     let k = cx.releves.lien.cout;
+    if i == REPOS { return if cx.cfg.repos.actif { format!("Après {:.0} min, clique pour régler", cx.cfg.repos.attente_min.max(1.0)) } else { "Éteint, clique pour régler".into() }; }
     match (i, cx.cfg.ile, cx.cfg.fond) {
         (0, true, _) => "Affichée en haut de l'écran".into(),
         (0, false, _) => "Éteinte".into(),
@@ -41,8 +44,10 @@ pub unsafe fn dessine(toile: &mut Toile<'_, Action>, cx: &Contexte, r: R, arme: 
         toile.g.rr(c, 14.0, bl(if toile.vise(c) { 0.13 } else { 0.08 }));
         toile.g.txt(nom, R::new(c.x + 16.0, c.y + 10.0, w - 90.0, 20.0), 13.5, 600, Al::G, bl(0.96));
         toile.g.txt(&detail(cx, i), R::new(c.x + 16.0, c.y + 30.0, w - 90.0, 17.0), 11.5, 500, Al::G, bl(0.55));
-        interrupteur(toile.g, R::new(c.right() - 60.0, c.cy() - 11.5, 44.0, 23.0), *champ(&mut cfg), &INTER_ILE);
-        toile.pose(c, Action::Controle(i));
+        let q = R::new(c.right() - 60.0, c.cy() - 11.5, 44.0, 23.0);
+        interrupteur(toile.g, q, *champ(&mut cfg), &INTER_ILE);
+        toile.pose(c, if i == REPOS { Action::PageRepos } else { Action::Controle(i) });
+        if i == REPOS { toile.pose(q.inset(-10.0), Action::Controle(i)); }
     }
     let y = r.y + HAUT_PETITS;
     toile.g.txt("Fonctions d'Îlots, en blanc si allumées", R::new(x + 4.0, y - 25.0, w, 18.0), 11.5, 500, Al::G, bl(0.5));

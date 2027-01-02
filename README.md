@@ -13,7 +13,7 @@ Un seul fichier d'environ 4 Mo, écrit en Rust, sans droits d'administrateur.
 ## Pourquoi Îlots
 
 - **Tout au survol.** Régler le son, changer de réseau, connecter un casque ou voir ce qui ralentit le PC se fait sans ouvrir une seule fenêtre de paramètres.
-- **Un seul outil.** Barre, menu Démarrer, recherche, Alt+Tab, presse-papiers, île et fonds animés partagent le même style et le même panneau de contrôle.
+- **Un seul outil.** Barre, menu Démarrer, recherche, Alt+Tab, presse-papiers, île, fonds animés et écran de veille partagent le même style et le même panneau de contrôle.
 - **Tu gardes le choix.** Chaque fonction s'éteint d'un clic. Menu Démarrer, recherche, Alt+Tab : celui de Windows reprend alors sa place.
 - **Discret.** En plein écran, la barre et l'île s'effacent et les fonds se mettent en pause. Écran éteint ou session verrouillée, les mesures s'arrêtent aussi.
 - **Sans risque pour Windows.** Aucun fichier du système n'est modifié. Si Îlots s'arrête ou plante, la barre d'origine revient.
@@ -58,6 +58,11 @@ Une petite pilule en haut de l'écran, qui s'étire pour annoncer un nouveau mor
 
 ![Neuf des fonds animés d'Îlots](docs/fonds.jpg)
 
+### L'écran de veille
+Après 5 minutes sans toucher au PC, l'écran devient flou et l'heure s'affiche en grand, avec la météo, le calendrier, les notifications et la musique. Cinq horloges, trois dispositions, six couleurs, et un aperçu en direct pour tout régler. Il ne vient pas pendant un jeu ou un film.
+
+![Quatre styles de l'écran de veille](docs/veille.jpg)
+
 Le [guide complet](docs/GUIDE.md) détaille chaque fonction.
 
 ## Installation
@@ -92,6 +97,7 @@ Le **panneau de contrôle** (les deux curseurs, près de l'heure) allume et éte
 | Barre | îlots au centre ou sur les côtés, icônes en noir et blanc, fond assorti aux fenêtres agrandies, un ou plusieurs écrans, masquage pendant les jeux |
 | Fonctions | menu Démarrer, recherche, Alt+Tab, activités en direct, presse-papiers, applis cachées |
 | Île et démarrage | île visible, ouverture au survol ou au clic, maintien sur une fenêtre agrandie, fonds animés, °C ou °F, lancement avec Windows |
+| Écran de veille | attente, horloge, disposition, couleur, arrière-plan, flou, et ce qui s'affiche |
 | Tailles | hauteur de la barre, opacité du verre, délai des menus, taille de l'île |
 
 Quelques options ne sont que dans `%APPDATA%\Ilots\config.json`, que la page de réglages sait ouvrir :
@@ -130,6 +136,7 @@ Dans `src/`, chaque dossier ne connaît que ceux qui le précèdent :
 | `releves` | ce qui se mesure ou s'écoute, un fil par source : performances, IA, musique, météo, Wi-Fi... |
 | `dessin` | Direct2D, boutons, curseurs, pictogrammes |
 | `fond` | le sous-processus des fonds animés et sa galerie |
+| `repos` | l'écran de veille : son fond, son dessin, et quand il apparaît |
 | `barre`, `menus`, `bascule`, `ile` | ce qui se voit ; chaque vue reçoit ses données et son propre état, jamais ceux des autres |
 | `app` | relie le tout : messages de Windows, clics, survol, écrans |
 

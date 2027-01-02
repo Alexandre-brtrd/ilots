@@ -4,7 +4,7 @@
 //!
 //! Les dossiers forment des couches, chacune ne connaissant que les précédentes :
 //! `socle` (formats, fichiers, réglages), `systeme` (Windows), `applis`, `releves` (ce qu'on mesure), `dessin`,
-//! `fond` (le sous-processus des fonds animés), `barre`, `menus`, `bascule` (Alt+Tab), `ile`, puis `app` qui relie tout.
+//! `fond` (le sous-processus des fonds animés), `barre`, `repos` (l'écran de veille), `menus`, `bascule` (Alt+Tab), `ile`, puis `app` qui relie tout.
 mod socle { pub mod config; pub mod fichiers; pub mod formats; }
 mod systeme {
     pub mod animation; pub mod barre_windows; pub mod crochet; pub mod fenetres; pub mod http; pub mod image;
@@ -15,6 +15,7 @@ mod releves;
 mod dessin { pub mod controles; pub mod essais; pub mod gfx; pub mod miniatures; pub mod pictos; }
 mod fond;
 mod barre;
+mod repos;
 mod menus;
 mod bascule;
 mod ile;

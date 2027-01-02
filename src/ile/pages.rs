@@ -5,10 +5,6 @@ use crate::fond::biblio::vignette;
 
 /// Notifications montrées à la fois.
 pub const LIGNES: usize = 4;
-pub fn degres(cx: &Contexte, c: f64) -> String {
-    let v = if cx.cfg.fahrenheit { c * 1.8 + 32.0 } else { c }.round();
-    format!("{}°", if v == 0.0 { 0.0 } else { v }).replace('-', "\u{2212}")
-}
 unsafe fn titre(g: &mut Gfx, r: R, t: &str) { g.txt(t, R::new(r.x + 18.0, r.y + 12.0, 200.0, 24.0), 14.5, 650, Al::G, bl(0.98)); }
 unsafe fn sous_titre(g: &mut Gfx, x: f32, y: f32, w: f32, t: &str) { g.txt(t, R::new(x, y, w, 20.0), 12.0, 600, Al::G, bl(0.6)); }
 

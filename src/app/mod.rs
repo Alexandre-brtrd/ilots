@@ -9,8 +9,9 @@ mod ecrans;
 mod ile;
 mod menu;
 mod procedures;
+mod repos;
 mod survol;
-pub use {battement::*, ecrans::*, procedures::classes, survol::Survol};
+pub use {battement::*, ecrans::*, procedures::classes, repos::*, survol::Survol};
 use crate::socle::config::{self, Config};
 use crate::systeme::{fenetres::hw, installation, nos_fenetres::ACTIVE, processus::processus};
 use crate::applis::{Applis, Icones};
@@ -20,6 +21,7 @@ use crate::barre::Barre;
 use crate::menus::{Contenu, Menu};
 use crate::bascule::Alt;
 use crate::ile::Ile;
+use crate::repos::Veilleuse;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
@@ -34,7 +36,7 @@ pub struct Ui {
     pub g: Gfx, pub icones: Icones,
     pub applis: Applis, pub releves: Releves,
     pub barres: Vec<Barre>, pub menu: Menu, pub ile: Ile, pub alt: Alt,
-    pub survol: Survol,
+    pub survol: Survol, pub repos: Veilleuse,
     /// Une appli en plein écran masque toutes les barres.
     pub en_jeu: bool,
 }
@@ -76,7 +78,7 @@ impl Ui {
     pub fn neuve(cfg: Config, cfg_ok: bool, g: Gfx, icones: Icones, releves: Releves, menu: Menu, ile: Ile, alt: Alt) -> Ui {
         Ui {
             pose: Pose::de(&cfg), cfg, cfg_ok, g, icones, applis: Default::default(), releves, barres: vec![], menu, ile, alt,
-            survol: Default::default(), en_jeu: false
+            survol: Default::default(), repos: Default::default(), en_jeu: false
         }
     }
     pub fn cx(&self) -> Contexte<'_> { Contexte { cfg: &self.cfg, applis: &self.applis, icones: &self.icones, releves: &self.releves } }
@@ -91,7 +93,7 @@ impl Ui {
     }
     /// Toute nouvelle fenêtre doit être ici, sinon l'appli active s'oublie quand elle passe devant.
     fn est_a_nous(&self, h: HWND) -> bool {
-        h == self.menu.hwnd || h == self.menu.vign || h == self.ile.hwnd || self.alt.contient(h) || self.barres.iter().any(|b| b.hwnd == h)
+        h == self.menu.hwnd || h == self.menu.vign || h == self.ile.hwnd || self.alt.contient(h) || self.repos.contient(h) || self.barres.iter().any(|b| b.hwnd == h)
     }
 
     // ---- réglages ----

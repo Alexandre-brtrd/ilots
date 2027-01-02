@@ -16,8 +16,8 @@ use windows::core::*;
 
 pub unsafe fn classes() {
     let noir = HBRUSH(GetStockObject(BLACK_BRUSH).0);
-    let l: [(PCWSTR, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT); 6] =
-        [(CLASSE_CENTRE, p_centre), (CLASSE_BARRE, p_barre), (CLASSE_MENU, p_menu), (CLASSE_ILE, p_ile), (CLASSE_ALT, p_alt), (CLASSE_VIGNETTES, p_vignettes)];
+    let l: [(PCWSTR, unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT); 7] =
+        [(CLASSE_CENTRE, p_centre), (CLASSE_BARRE, p_barre), (CLASSE_MENU, p_menu), (CLASSE_ILE, p_ile), (CLASSE_ALT, p_alt), (CLASSE_VIGNETTES, p_vignettes), (CLASSE_REPOS, p_repos)];
     for (n, p) in l { inscrit_classe(&WNDCLASSW { lpfnWndProc: Some(p), lpszClassName: n, hbrBackground: noir, ..Default::default() }); }
 }
 /// La fenêtre n'est plus celle qui reçoit le clavier.
@@ -52,9 +52,10 @@ unsafe extern "system" fn p_centre(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         WM_RECHERCHE => ouvre_recherche(Zone::Recherche),
         // relancée depuis le menu Démarrer alors qu'elle tourne déjà
         WM_REGLAGES => montre_reglages(),
+        WM_REPOS => quitte_repos(),
         WM_DEMARRER => ouvre_recherche(Zone::Demarrer),
         // écrans et réglages de Windows
-        WM_DISPLAYCHANGE | WM_DPICHANGED => { SetTimer(Some(h), T_ECRANS, 600, None); }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => { fin_repos(false); SetTimer(Some(h), T_ECRANS, 600, None); }
         // place réservée par une barre : c'est nous
         WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA.0 as usize => {}
         // thème changé ailleurs : le bouton « Sombre » repart du bon état
@@ -222,6 +223,21 @@ unsafe extern "system" fn p_alt(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         WM_MOUSEMOVE => { avec(|u| u.alt.survole(false)); }
         WM_LBUTTONUP => if avec(|u| u.alt.survole(true)) == Some(true) { valide_alt(); },
         WM_MBUTTONUP => if let Some(Some(f)) = avec(|u| { u.alt.survole(false); u.retire_alt() }) { ferme_fenetre(f); },
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    LRESULT(0)
+}
+unsafe extern "system" fn p_repos(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(r) = commun(m) { return r; }
+    match m {
+        WM_REPOS_TIC => match avec(|u| u.repos.tic()) { Some(true) => fin_repos(true),
+            // pendant le fondu, la minuterie passe après les images
+            Some(false) => if avec(|u| u.guette_retour()) == Some(true) { quitte_repos(); },
+            None => crate::repos::METRO.recu() },
+        WM_TIMER => if avec(|u| u.guette_retour()) == Some(true) { quitte_repos(); },
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL => quitte_repos(),
+        // pas de flèche au milieu de l'horloge
+        WM_SETCURSOR => { SetCursor(None); return LRESULT(1); }
         _ => return DefWindowProcW(h, m, w, l),
     }
     LRESULT(0)

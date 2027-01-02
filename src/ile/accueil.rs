@@ -58,7 +58,7 @@ impl Ile {
     unsafe fn heure(&self, toile: &mut Toile<'_, Geste>, cx: &Contexte, r: R) {
         let t = heure();
         toile.g.txt(&format!("{:02}:{:02}", t.wHour, t.wMinute), R::new(r.x, r.y, 110.0, 40.0), 27.0, 600, Al::G, bl(0.99));
-        let temp = cx.releves.meteo.lock().unwrap().temps.as_ref().map(|t| format!(" · {}", pages::degres(cx, t.temp))).unwrap_or_default();
+        let temp = cx.releves.meteo.lock().unwrap().temps.as_ref().map(|t| format!(" · {}", degres(cx, t.temp))).unwrap_or_default();
         let d = format!("{} {} {}{temp}", JOURS[t.wDayOfWeek as usize], t.wDay, MOIS[t.wMonth as usize - 1]);
         toile.g.txt(&d, R::new(r.x + 110.0, r.y, r.w - 110.0, 40.0), 13.0, 500, Al::D, bl(0.6));
     }

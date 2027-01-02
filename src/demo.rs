@@ -5,16 +5,16 @@ use crate::systeme::image::Img;
 use crate::applis::*;
 use crate::releves::{
     activites, ia::*, lien_fond::Cout, media::Morceau, menage::Ligne, meteo, notifs::Notif, pc::Batterie, perf::*, presse, rapides,
-    recherche::Recents, sansfil
+    recherche::Recents, sansfil, Contexte
 };
-use crate::dessin::{controles::*, essais::*, gfx::R};
+use crate::dessin::{controles::*, essais::*, gfx::*};
 use crate::barre::{Prise, Zone};
 use crate::menus::{Action, Contenu, Etape, Lanceur, Menage};
 use crate::ile::{Bilan, Decompte, FOND, METEO, NOTIFS, POMO, Phase, Pomo, REGLAGES, Signe, Vue};
 use crate::app::Ui;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Graphics::Gdi::GdiFlush;
+use windows::Win32::{Foundation::HWND, Graphics::Gdi::GdiFlush};
 
 /// Une icône colorée, différente pour chaque `n`.
 fn icone(t: i32, n: usize) -> Img {
@@ -174,6 +174,7 @@ pub unsafe fn joue(mut u: Ui, d: &str) {
     u.demo_reseau(d);
     if survols() { u.demo_etats(d); }
     u.demo_ile(d);
+    u.demo_repos(d);
 }
 impl Ui {
     unsafe fn image_barre(&mut self, i: usize, f: &str) {
@@ -327,6 +328,40 @@ impl Ui {
         }
         self.survol.prise = None;
         self.barres[0].empreinte = 0;
+    }
+    /// L'écran de veille dans tous ses styles, puis sa page de réglages.
+    unsafe fn demo_repos(&mut self, d: &str) {
+        use crate::repos::*;
+        garnit(self);
+        let depart = self.cfg.repos.clone();
+        let m = Some(("Concentration".to_string(), "18:42".to_string()));
+        let mut l: Vec<(String, Repos, (i32, i32), bool)> = vec![];
+        for h in 0..HORLOGES.len() as u8 { for p in 0..DISPOSITIONS.len() as u8 {
+            l.push((format!("{h}{p}"), Repos { horloge: h, disposition: p, couleur: h, secondes: p == 1, contenu: p == 1, ..depart.clone() }, (1920, 1080), false));
+        } }
+        l.push(("etroit".into(), depart.clone(), (1080, 1920), false));
+        l.push(("petit".into(), Repos { taille: 1.5, ..depart.clone() }, (1366, 768), false));
+        l.push(("second".into(), depart.clone(), (1920, 1080), true));
+        for (n, c, (w, h), seconde) in l {
+            self.cfg.repos = c.clone();
+            let src = Source::default();
+            let fond = crate::systeme::image::Img { w: w as u32, h: h as u32, px: src.clone().floute(c.flou).rend(w as usize, h as usize, c.sombre) };
+            let mut s = Surface::new(HWND::default(), w, h);
+            let (pw, ph, k) = page(w as f32, h as f32);
+            let Ui { cfg, g, icones, applis, releves, .. } = self;
+            g.debut(&s, k);
+            let cle = crate::socle::formats::graine(&format!("demo {n}"));
+            g.image(cle, &fond, R::new(0.0, 0.0, pw, ph), 1.0);
+            dessine(g, &Contexte { cfg, applis, icones, releves }, pw, ph, &Scene { teinte: src.teinte(), minuteur: m.clone(), seconde });
+            g.fin(&mut s);
+            g.oublie(cle);
+            ecrit_image(&mut s, &format!("{d}/repos_{n}.bgra"));
+        }
+        self.cfg.repos = depart;
+        self.survol.souris = (0, 0);
+        self.ouvre_menu(0, Zone::Repos);
+        self.image_menu(d, "repos");
+        self.ferme_menu();
     }
     unsafe fn demo_alt(&mut self, f: &str) {
         let l: Vec<Fen> = self.applis.toutes().flat_map(|a| a.fens.clone()).collect();

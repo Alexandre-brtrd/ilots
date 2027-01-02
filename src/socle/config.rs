@@ -14,6 +14,31 @@ pub struct Epingle {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Ville { pub nom: String, pub detail: String, pub lat: f64, pub lon: f64, pub auto: bool }
+/// L'écran de veille. Les styles sont des rangs dans les listes de `repos`.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Repos {
+    pub actif: bool,
+    /// Minutes sans clavier ni souris.
+    pub attente_min: f32,
+    /// 0 : écran flouté, 1 : fond d'écran seul, 2 : dégradé.
+    pub fond: u8,
+    pub flou: f32, pub sombre: f32,
+    pub horloge: u8, pub disposition: u8, pub couleur: u8, pub taille: f32,
+    pub date: bool, pub secondes: bool, pub douze: bool,
+    pub meteo: bool, pub calendrier: bool, pub musique: bool, pub batterie: bool, pub minuteur: bool,
+    pub notifs: bool,
+    /// false : l'appli et le nombre seulement. N'importe qui peut passer devant l'écran.
+    pub contenu: bool,
+}
+impl Default for Repos {
+    fn default() -> Self {
+        Repos {
+            actif: true, attente_min: 5.0, fond: 0, flou: 0.7, sombre: 0.45, horloge: 0, disposition: 0, couleur: 0, taille: 1.0, date: true, secondes: false,
+            douze: false, meteo: true, calendrier: true, musique: true, batterie: true, minuteur: true, notifs: true, contenu: false
+        }
+    }
+}
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -74,6 +99,8 @@ pub struct Config {
     /// true : l'île ne s'ouvre qu'au clic.
     pub ile_clic: bool,
     pub fahrenheit: bool,
+    /// Écran de veille.
+    pub repos: Repos,
     pub ville: Option<Ville>,
     /// false : pas d'historique du presse-papiers dans la barre.
     pub presse_papiers: bool,
@@ -103,7 +130,7 @@ impl Default for Config {
             recherche: true, alt_tab: true, activites: true, ile: true, ile_agrandie: false, fond: false, ile_silences: vec![],
             ile_boutons: ["micro", "capture", "eveil", "sombre"].map(String::from).to_vec(), demarrage: false, pomo_travail: 25, pomo_court: 5,
             pomo_long: 15, pomo_cycle: 4, pomo_auto: true, pomo_silence: true, ile_minuteurs: vec![1, 5, 10, 25, 50], ile_taille: 1.0,
-            ile_clic: false, fahrenheit: false, ville: None, presse_papiers: true, explorateur: String::new(), explorateur_vu: false,
+            ile_clic: false, fahrenheit: false, ville: None, repos: Default::default(), presse_papiers: true, explorateur: String::new(), explorateur_vu: false,
             releve_claude_min: 10, dossier_claude: String::new(), raccourci_claude: false, epingles: None, menage: Default::default(), reprise: 0,
         }
     }
@@ -139,6 +166,9 @@ fn borne(mut c: Config) -> Config {
     c.hauteur = b(c.hauteur, 32.0, 96.0, 48.0);
     c.opacite = b(c.opacite, 0.0, 1.0, 0.72);
     c.ile_taille = b(c.ile_taille, 0.5, 2.0, 1.0);
+    let r = &mut c.repos;
+    r.attente_min = b(r.attente_min, 0.1, 240.0, 5.0);
+    (r.flou, r.sombre, r.taille) = (b(r.flou, 0.0, 1.0, 0.7), b(r.sombre, 0.0, 0.95, 0.45), b(r.taille, 0.4, 2.0, 1.0));
     for m in &mut c.ile_minuteurs { *m = (*m).clamp(1, 600); }
     for (v, a, z) in [
         (&mut c.pomo_travail, 1, 180), (&mut c.pomo_court, 1, 60), (&mut c.pomo_long, 1, 120), (&mut c.pomo_cycle, 2, 8)

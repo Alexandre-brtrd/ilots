@@ -4,7 +4,7 @@ Le détail de chaque fonction. Pour la présentation, voir le [README](../README
 
 ## Utilisation
 - Lancer `ilots.exe` : « Oui » installe, « Non » fait un simple essai.
-- Les deux curseurs, près de l'heure : le panneau de contrôle. L'île, les fonds animés, le menu Démarrer, la recherche, Alt+Tab, le presse-papiers, les applis cachées et les activités en direct s'y allument et s'y éteignent d'un clic. On y trouve aussi tous les réglages, et de quoi quitter.
+- Les deux curseurs, près de l'heure : le panneau de contrôle. L'île, les fonds animés, l'écran de veille, le menu Démarrer, la recherche, Alt+Tab, le presse-papiers, les applis cachées et les activités en direct s'y allument et s'y éteignent d'un clic. On y trouve aussi tous les réglages, et de quoi quitter.
 - « Îlots » dans le menu Démarrer de Windows, pendant qu'elle tourne : ouvre les réglages.
 - Clic droit sur l'heure : réglages, dossier des IA, brancher Claude Code, quitter, désinstaller.
 - Clic droit sur une appli : épingler, détacher, déplacer, fermer. Clic du milieu : nouvelle fenêtre.
@@ -72,6 +72,17 @@ Une pilule noire en haut au centre de l'écran principal.
 - Les fonds ASCII tournent à 60 images par seconde ; la galerie permet de les limiter à 30 ou 15 pour soulager la carte graphique. Une vidéo qui se fige est relancée sans la carte graphique. Sur un portable à deux cartes graphiques, la plus sobre est utilisée.
 - Merci à [frame-rust](https://github.com/aliumutidiz/frame-rust) (MIT / Apache-2.0), dont viennent plusieurs idées : la recherche de Steam, les banques sans clé, la carte graphique sobre.
 - Fond maison : un fichier `.hlsl` avec une seule fonction, `float3 fond(float2 uv, float2 p, float t, float2 m)` (position de 0 à 1, position en hauteurs d'écran, secondes, souris).
+
+## Écran de veille
+Après 5 minutes sans clavier ni souris, l'écran devient flou et l'heure s'affiche en grand, avec la date, la météo, le calendrier du mois, les notifications, la musique, la batterie et le minuteur en cours.
+
+- Tout se règle dans sa page : panneau de contrôle (les deux curseurs, près de l'heure), puis « Écran de veille ». L'aperçu suit chaque réglage ; un clic dessus montre le résultat en plein écran.
+- Cinq horloges (pleine, fine, empilée, ASCII, cadran), trois dispositions, six couleurs dont une prise dans le fond, trois arrière-plans (écran flouté, fond d'écran, dégradé), et des curseurs pour l'attente, le flou, l'assombrissement et la taille.
+- Une touche, un clic ou un mouvement de souris la ferme. La touche ou le clic n'arrive pas à l'appli cachée dessous. Les touches de volume et de lecture gardent leur effet sans la fermer.
+- Elle ne vient pas pendant un jeu, un film, un appel vidéo ou une présentation : elle respecte les applis qui demandent à Windows de garder l'écran allumé.
+- Ce n'est pas un verrou : aucun mot de passe n'est demandé. Le contenu des notifications est donc caché au départ, seuls l'appli et le nombre s'affichent.
+- Elle n'empêche pas Windows d'éteindre l'écran. Si Windows l'éteint avant, la page le signale.
+- Le calendrier montre les jours du mois, pas tes rendez-vous.
 
 ## Wi-Fi et Bluetooth
 

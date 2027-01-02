@@ -7,11 +7,11 @@ use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Ce qu'on trouve sur la barre, et le menu que chacun ouvre. `Reglages` n'est qu'une page.
+/// Ce qu'on trouve sur la barre, et le menu que chacun ouvre. `Reglages` et `Repos` ne sont que des pages.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Zone {
     Demarrer, Recherche, Ajouter, Epinglee(String), Ouverte(String), Groupe(String),
-    Perf, Ia, Musique, Presse, Cachees, Reseau, Son, Batterie, Heure, Controle, Reglages,
+    Perf, Ia, Musique, Presse, Cachees, Reseau, Son, Batterie, Heure, Controle, Reglages, Repos,
 }
 /// Icône en cours de déplacement. `cle` : appli, ou « g:nom » pour un groupe entier. `actif` : la souris a bougé, ce n'est plus un clic.
 #[derive(Clone, Debug)]

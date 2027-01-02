@@ -115,6 +115,14 @@ pub unsafe fn decode(f: &windows::Storage::Streams::IRandomAccessStream, t: u32,
     let i = recadre(&w, &d, t, t)?;
     Some(if rond > 0.0 { arrondie(i, t as f32 * rond) } else { i })
 }
+/// Fichier image, recadré au milieu.
+pub unsafe fn image_fichier(f: &str, t: u32, u: u32) -> Option<Img> {
+    use windows::Win32::{Foundation::GENERIC_READ, System::Com::*};
+    if f.is_empty() { return None; }
+    let w: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let d = w.CreateDecoderFromFilename(&HSTRING::from(f), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+    recadre(&w, &d.GetFrame(0).ok()?, t, u)
+}
 /// Le milieu de l'image, au format demandé.
 pub unsafe fn recadre(w: &IWICImagingFactory, d: &IWICBitmapFrameDecode, t: u32, u: u32) -> Option<Img> {
     let (mut l, mut h) = (0, 0);

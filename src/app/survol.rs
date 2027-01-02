@@ -170,7 +170,7 @@ impl Ui {
         let _ = ReleaseCapture();
         match a {
             // tout est déjà changé en mémoire : on l'écrit, et on l'applique partout
-            Action::Regle(_) => self.change(|_| {}),
+            Action::Regle(_) | Action::Repos(_) => self.change(|_| {}),
             Action::Position => if let Some(v) = self.part_glisse(&a) { self.releves.avance(v); },
             _ => {}
         }
@@ -190,6 +190,7 @@ impl Ui {
                 if avant != Some(n) { let _ = self.releves.ordres_rapides.send(rapides::Ordre::Luminosite(n)); }
             }
             (Action::VolumeDe(c), Some(v)) => activites::regle(c.clone(), activites::Reglage::Volume(v)),
+            (Action::Repos(menus::Choix::Curseur(i)), Some(v)) => menus::repos::regle(&mut self.cfg, *i, v),
             (Action::Regle(i), Some(v)) => { menus::reglages::regle(&mut self.cfg, *i, v); if *i == menus::reglages::OPACITE { self.redessine_tout(); } }
             _ => {}
         }

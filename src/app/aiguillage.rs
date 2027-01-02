@@ -16,7 +16,7 @@ use windows::core::w;
 pub unsafe fn execute(a: Action) {
     if a.ferme_le_menu() { avec(|u| u.quitte_pour_clic()); }
     match a {
-        Action::Rien | Action::Position | Action::Volume | Action::Luminosite | Action::VolumeDe(_) | Action::Regle(_) | Action::Cachee(..) | Action::Referme => {}
+        Action::Rien | Action::Position | Action::Volume | Action::Luminosite | Action::VolumeDe(_) | Action::Regle(_) | Action::Repos(menus::Choix::Curseur(_)) | Action::Cachee(..) | Action::Referme => {}
         Action::Clic(z) => clic(z),
         Action::Lance(e) => { applis::demarre(&e); avec(|u| u.verifie_liens(Some(&e))); }
         Action::Fenetre(h) => active(hw(h)),
@@ -73,6 +73,9 @@ pub unsafe fn execute(a: Action) {
         Action::Reglage(i) => { avec(|u| u.bascule(|c| menus::reglages::bascule(c, i))); }
         Action::Controle(i) => { avec(|u| u.bascule(|c| menus::controle::bascule(c, i))); }
         Action::Reglages => montre_reglages(),
+        Action::PageRepos => montre_page_repos(),
+        Action::Repos(menus::Choix::Voir) => ouvre_repos(true),
+        Action::Repos(x) => { avec(|u| u.regle_repos(x)); }
         Action::Arret => if avec(|u| u.arme_arret()) == Some(true) { quitte(); },
         Action::Mois(d) => { avec(|u| { if let Some(Contenu::Heure { mois }) = u.menu.contenu() { *mois += d; } u.redessine_menu(); }); }
     }
@@ -109,7 +112,7 @@ unsafe fn clic(z: Zone) {
         Zone::Epinglee(c) | Zone::Ouverte(c) => clic_appli(&c),
         // au survol il est déjà ouvert ; un clic rapide ne doit pas attendre
         Zone::Controle => { avec(|u| if !u.menu.est(&z) { if let Some(n) = u.barre_du_curseur() { u.ouvre_menu(n, z); } }); }
-        Zone::Groupe(_) | Zone::Presse | Zone::Cachees | Zone::Reglages => {}
+        Zone::Groupe(_) | Zone::Presse | Zone::Cachees | Zone::Reglages | Zone::Repos => {}
     }
 }
 /// Appli fermée : la lancer. Devant : la réduire, ou passer à sa fenêtre suivante. Sinon : la mettre devant.
@@ -274,7 +277,7 @@ impl Ui {
         let (a, g, cx) = self.vue_alt();
         a.montre(g, &cx, e);
     }
-    unsafe fn ferme_alt(&mut self) { self.alt.ferme(&mut self.g); self.accorde_releves(); }
+    pub unsafe fn ferme_alt(&mut self) { self.alt.ferme(&mut self.g); self.accorde_releves(); }
     /// Rend la fenêtre à mettre devant.
     unsafe fn fin_alt(&mut self) -> Option<HWND> {
         let (h, ferme) = self.alt.fin()?;

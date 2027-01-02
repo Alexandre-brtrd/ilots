@@ -85,7 +85,9 @@ pub unsafe fn dessine(toile: &mut Toile<'_, Action>, cx: &Contexte, r: R, differ
         glissiere(toile.g, b, (v - c.1) / (c.2 - c.1), toile.vise(b) || toile.tire(&a), true);
         toile.pose(b, a);
     }
-    toile.bouton(R::new(x1, r.bottom() - 50.0, lc, 34.0), "Ouvrir le fichier de réglages", &FICHIER, false, Action::Fichier);
+    let l = (lc - 8.0) / 2.0;
+    toile.bouton(R::new(x1, r.bottom() - 50.0, l, 34.0), "Écran de veille…", &FICHIER, false, Action::PageRepos);
+    toile.bouton(R::new(x1 + l + 8.0, r.bottom() - 50.0, l, 34.0), "Ouvrir le fichier", &FICHIER, false, Action::Fichier);
     let dit = if differe { "Appliqué à la fermeture de cette page" } else { "Les changements sont immédiats" };
     toile.g.txt(dit, R::new(x2, r.bottom() - 50.0, lc, 34.0), 11.5, 500, Al::D, bl(0.5));
 }

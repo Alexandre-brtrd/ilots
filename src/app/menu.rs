@@ -25,7 +25,9 @@ impl Ui {
         let premier = !self.quitte_contenu();
         let Some(b) = self.barres.get(n) else { return };
         let m = &mut self.menu;
-        (m.barre, m.ech, m.vise) = (n, b.ech, 0);
+        // la page de veille est haute : sur un petit écran, elle rétrécit
+        let tient = (b.y - b.rc.top) as f32 / (crate::menus::repos::taille().1 + 2.0 * OMBRE);
+        (m.barre, m.ech, m.vise) = (n, if z == Zone::Repos { b.ech.min(tient) } else { b.ech }, 0);
         if premier { m.entree = Some(Instant::now()); }
         m.ouvert = Some(crate::menus::Ouvert { contenu: Contenu::neuf(&z, b.haut_libre()), zone: z });
         self.survol.sortie = None;
@@ -155,7 +157,7 @@ impl Ui {
         // Démarrer s'ouvre au milieu de l'écran, comme la barre ; les autres au-dessus de leur icône
         let milieu = (b.rc.right - b.rc.left) as f32 / 2.0 / ech;
         let x = if matches!(
-            o.zone, Zone::Demarrer | Zone::Recherche | Zone::Reglages
+            o.zone, Zone::Demarrer | Zone::Recherche | Zone::Reglages | Zone::Repos
         ) { milieu } else { b.zones.place(&o.zone).map(|r| r.cx()).unwrap_or(0.0) };
         menu.x = (b.x + ((x - menu.w / 2.0) * ech) as i32).clamp(b.rc.left, (b.rc.right - pw).max(b.rc.left));
         menu.y = b.y - ph + (OMBRE * ech) as i32;
