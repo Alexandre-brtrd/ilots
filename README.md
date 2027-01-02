@@ -149,3 +149,7 @@ Dans `src/`, chaque dossier ne connaît que ceux qui le précèdent :
 ## Remerciements
 
 À [frame-rust](https://github.com/aliumutidiz/frame-rust) pour plusieurs idées sur les fonds animés, à leo.code.art pour l'inspiration des vagues ASCII, et à [Open-Meteo](https://open-meteo.com) pour la météo (CC BY 4.0). Composants tiers : [LICENCES-TIERS.md](LICENCES-TIERS.md).
+
+## Licence
+
+[MIT](LICENSE) : tu peux utiliser, modifier et redistribuer Îlots, en gardant la mention de licence.
