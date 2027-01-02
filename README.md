@@ -62,14 +62,10 @@ Le [guide complet](docs/GUIDE.md) détaille chaque fonction.
 
 ## Installation
 
-Il n'y a pas encore de version à télécharger : il faut compiler le programme.
+1. Télécharge `ilots.exe` dans la [page des versions](https://github.com/Alexandre-brtrd/ilots/releases), en haut de la liste.
+2. Lance-le. « Oui » l'installe et le démarre avec Windows, « Non » fait un simple essai.
 
-1. Installe [Rust](https://rustup.rs) et MinGW-w64, qui fournit `windres` et l'éditeur de liens.
-2. Ajoute la cible : `rustup target add x86_64-pc-windows-gnu`
-3. Compile : `cargo build --release --target x86_64-pc-windows-gnu`
-4. Lance `target\x86_64-pc-windows-gnu\release\ilots.exe`. « Oui » l'installe et le lance à chaque démarrage, « Non » fait un simple essai.
-
-Au premier lancement, Îlots reprend les applis épinglées dans la barre de Windows. L'exécutable n'est pas signé : Windows peut afficher un avertissement.
+Au premier lancement, Îlots reprend les applis épinglées dans la barre de Windows. L'exécutable n'est pas signé : Windows peut afficher un avertissement. La page de chaque version donne son empreinte SHA-256, pour vérifier le fichier.
 
 **Désinstaller :** clic droit sur l'heure, « Désinstaller ».
 **La barre de Windows ne revient pas ?** Lance `ilots.exe --restaurer`.
@@ -138,6 +134,13 @@ Dans `src/`, chaque dossier ne connaît que ceux qui le précèdent :
 | `app` | relie le tout : messages de Windows, clics, survol, écrans |
 
 `ilots.exe --demo dossier` dessine tous les écrans avec des données factices. `cargo test` vérifie les calculs.
+
+### Compiler soi-même
+1. Installe [Rust](https://rustup.rs) et MinGW-w64, qui fournit `windres` et l'éditeur de liens.
+2. Ajoute la cible : `rustup target add x86_64-pc-windows-gnu`
+3. Compile : `cargo build --release --target x86_64-pc-windows-gnu`
+
+Le programme est dans `target\x86_64-pc-windows-gnu\release`.
 
 ## Limites connues
 
