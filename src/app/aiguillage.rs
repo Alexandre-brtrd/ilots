@@ -18,7 +18,7 @@ pub unsafe fn execute(a: Action) {
     match a {
         Action::Rien | Action::Position | Action::Volume | Action::Luminosite | Action::VolumeDe(_) | Action::Regle(_) | Action::Cachee(..) | Action::Referme => {}
         Action::Clic(z) => clic(z),
-        Action::Lance(e) => applis::demarre(&e),
+        Action::Lance(e) => { applis::demarre(&e); avec(|u| u.verifie_liens(Some(&e))); }
         Action::Fenetre(h) => active(hw(h)),
         Action::Ferme(h) => ferme_fenetre(h),
         Action::Quitte(c) => quitte_appli(&c),
@@ -145,7 +145,7 @@ pub unsafe fn montre_reglages() { if let Some(h) = avec(|u| { u.ouvre_reglages()
 /// Nouvelle fenêtre d'une appli.
 pub unsafe fn nouvelle(c: &str) {
     let e = avec(|u| u.applis.appli(c).and_then(|a| a.epingle.clone().or_else(|| applis::epingle_de(a)))).flatten();
-    if let Some(e) = e { applis::demarre(&e); }
+    if let Some(e) = e { applis::demarre(&e); avec(|u| u.verifie_liens(Some(&e))); }
 }
 /// Ferme une fenêtre comme le ferait sa croix.
 pub unsafe fn ferme_fenetre(h: isize) {

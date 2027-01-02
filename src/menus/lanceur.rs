@@ -178,6 +178,7 @@ impl Lanceur {
             let ln = if fichier { c.w * 0.54 } else { c.w - 170.0 };
             toile.g.txt(&t.ep.nom, R::new(c.x + 50.0, c.y, ln - 50.0, c.h), 13.5, 500, Al::G, bl(if vive { 1.0 } else { 0.86 }));
             if fichier { toile.g.txt(&t.detail, R::new(c.x + ln + 10.0, c.y, c.w - ln - 24.0, c.h), 11.5, 500, Al::D, bl(0.48)); }
+            if choisie && !fichier { toile.g.txt("Clic droit : options", R::new(c.x, c.y, c.w - 14.0, c.h), 11.5, 500, Al::D, bl(0.42)); }
             toile.pose(c, Action::Lance(t.ep.clone()));
             y += 42.0;
         }

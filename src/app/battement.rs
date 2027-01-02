@@ -1,8 +1,9 @@
 //! La seconde qui bat, l'absence, et l'arrêt.
 use super::*;
-use crate::socle::fichiers::journal;
+use crate::applis::{cle_epingle, meme_appli};
+use crate::socle::{config::Epingle, fichiers::{dossier, journal}};
 use crate::systeme::{barre_windows, crochet, fenetres::*, nos_fenetres::*, zone_cachee};
-use crate::releves::rapides;
+use crate::releves::{liens::{Demande, Sort}, rapides};
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -36,6 +37,7 @@ impl Ui {
             self.releves.maj_pc();
             self.maj_applis();
             if n % 3 == 0 { self.maj_tourne(false); }
+            if n % 20 == 10 { self.verifie_liens(None); }
             if n % 5 == 0 && self.menu.ouvert.is_none() { self.au_dessus(); }
             self.rafraichit();
             self.allege();
@@ -65,8 +67,38 @@ impl Ui {
         // la ville choisie est gardée pour la prochaine fois ; pendant les essais, personne n'écoute
         let v = self.releves.meteo.lock().unwrap().ville.clone();
         if v != self.cfg.ville && self.releves.ordres_meteo.is_some() { self.change(|c| c.ville = v); }
+        self.suit_liens();
         self.dessine_barres();
         self.rafraichit_menu();
+    }
+    /// Les épingles visent-elles toujours un programme ? `cliquee` : celle-ci, tout de suite.
+    pub fn verifie_liens(&self, cliquee: Option<&Epingle>) {
+        let mut l = self.cfg.epingles.clone().unwrap_or_default();
+        let cliquee = match cliquee { Some(e) => match l.iter().find(|x| meme_appli(x, e) || *x == e) { Some(x) => Some(cle_epingle(x)), None => return }, None => None };
+        // l'explorateur ouvert par Win+E suit la même règle
+        if !self.cfg.explorateur.is_empty() { l.push(Epingle { exe: self.cfg.explorateur.clone(), ..Default::default() }); }
+        if let Some(r) = &self.releves.liens { r.verifie(Demande { epingles: l, cliquee }); }
+    }
+    unsafe fn suit_liens(&mut self) {
+        for (k, sort) in self.releves.liens.as_ref().map(|l| l.nouvelles()).unwrap_or_default() {
+            // disparu : Win+E revient à Windows, qui ouvre l'explorateur par défaut
+            if k == cle_epingle(&Epingle { exe: self.cfg.explorateur.clone(), ..Default::default() }) && sort == Sort::Partie { self.change(|c| c.explorateur.clear()); }
+            // détachée entre-temps : plus rien à faire
+            let Some(e) = self.cfg.epingles.iter().flatten().find(|e| cle_epingle(e) == k).cloned() else { continue };
+            let (titre, detail) = match &sort {
+                Sort::Partie => (format!("{} retirée de la barre", e.nom), "Le programme n'est plus sur ce PC"),
+                Sort::Introuvable => (format!("{} est introuvable", e.nom), "Peut-être une mise à jour en cours"),
+                Sort::Ailleurs(_) => (String::new(), ""),
+            };
+            if sort != Sort::Introuvable {
+                self.change(|c| if let Some(l) = &mut c.epingles {
+                    match sort { Sort::Ailleurs(n) => for x in l.iter_mut().filter(|x| cle_epingle(x) == k) { *x = n.clone(); }, _ => l.retain(|x| cle_epingle(x) != k) }
+                });
+                // notre copie du raccourci ne sert plus
+                if std::path::Path::new(&e.chemin).starts_with(dossier().join("epingles")) { let _ = std::fs::remove_file(&e.chemin); }
+            }
+            if !titre.is_empty() { let (i, g, cx) = self.vue_ile(); i.previent(g, &cx, &titre, detail); }
+        }
     }
     /// Les noms de fichiers restent deux minutes après la dernière recherche, puis rendent leur mémoire.
     fn allege(&mut self) {

@@ -8,7 +8,7 @@
 mod socle { pub mod config; pub mod fichiers; pub mod formats; }
 mod systeme {
     pub mod animation; pub mod barre_windows; pub mod crochet; pub mod fenetres; pub mod http; pub mod image;
-    pub mod installation; pub mod nos_fenetres; pub mod processus; pub mod zone_cachee;
+    pub mod installation; pub mod menu_windows; pub mod nos_fenetres; pub mod processus; pub mod zone_cachee;
 }
 mod applis;
 mod releves;
@@ -25,7 +25,7 @@ use applis::{cle_epingle, importe_epingles, meme_appli, Icones};
 use releves::{ia, Releves};
 use socle::{config::*, fichiers::journal};
 use std::time::Instant;
-use systeme::{animation::lit_anime, barre_windows, crochet, fenetres::hw, installation::*, nos_fenetres::*, zone_cachee};
+use systeme::{animation::lit_anime, barre_windows, crochet, fenetres::hw, installation::*, menu_windows, nos_fenetres::*, zone_cachee};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
@@ -55,6 +55,7 @@ unsafe fn commande(a: &str, suite: &[String]) -> bool {
         "--gardien" => barre_windows::gardien(suite.first().and_then(|p| p.parse().ok()).unwrap_or(0)),
         "--restaurer" => barre_windows::rend(true),
         "--fond" => { menus_sombres(); fond::processus::processus(suite); }
+        "--menu-windows" | "--proprietes" => if let Some(q) = suite.first() { menu_windows::affiche(q, a == "--proprietes"); },
         "--quitter" => { poste(CLASSE_CENTRE, WM_CLOSE, 0, 0); }
         "--brancher-claude" => println!("{}", ia::branche_claude().unwrap_or_else(|e| e)),
         "--fond-essai" => fond::processus::essai(suite.first().map(String::as_str).unwrap_or(""), suite.get(1..).unwrap_or_default()),

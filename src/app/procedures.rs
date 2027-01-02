@@ -1,5 +1,5 @@
 //! Les fenêtres d'Îlots : chaque procédure aiguille un message de Windows vers ce qui doit s'en occuper.
-use super::{aiguillage::*, contextuel::menu_contexte, *};
+use super::{aiguillage::*, contextuel::{menu_contexte, options}, *};
 use crate::socle::fichiers::journal;
 use crate::systeme::{animation, barre_windows, fenetres::*, nos_fenetres::*, processus::*, zone_cachee};
 use crate::releves::rapides;
@@ -150,7 +150,7 @@ unsafe extern "system" fn p_menu(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_LBUTTONDOWN => { avec(|u| { let a = u.action_menu(xy(l)); if a.se_glisse() { u.commence_glisse(a); } }); }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => if let Some(a) = avec(|u| u.action_menu(xy(l))) { clic_menu(h, m, a); },
         WM_MOUSEWHEEL => { avec(|u| u.molette(molette(w), None)); }
-        WM_KEYDOWN => frappe(avec(|u| u.touche_menu(VIRTUAL_KEY(w.0 as u16)))),
+        WM_KEYDOWN => if let Some(Some(a)) = avec(|u| u.touche_menu(VIRTUAL_KEY(w.0 as u16))) { ouvre_ou_admin(h, a); },
         WM_CHAR => if let Some(c) = caractere(w) { frappe(avec(|u| u.tape(c))); },
         // clic ailleurs : le menu se ferme, sauf si le clic vient de son propre bouton
         // ouverte depuis un autre menu, la page de réglages le voit se refermer : ce n'est pas un clic ailleurs
@@ -165,13 +165,17 @@ unsafe fn clic_menu(h: HWND, m: u32, a: Action) {
         (Action::Clic(z @ Zone::Epinglee(_)), WM_RBUTTONUP) => menu_contexte(avec(|u| u.barres.first().map(|b| b.hwnd)).flatten().unwrap_or(h), Some(z)),
         (Action::Clic(Zone::Epinglee(c)), WM_MBUTTONUP) => nouvelle(&c),
         (Action::Fenetre(f), WM_MBUTTONUP) => execute(Action::Ferme(f)),
-        // clic droit sur un fichier trouvé : montrer où il est rangé
-        (Action::Lance(e), WM_RBUTTONUP) => if e.chemin.get(1..3) == Some(":\\") && avec(|u| u.menu.est(&Zone::Recherche)) == Some(true) {
-            avec(|u| u.ferme_menu());
-            lance("explorer.exe".into(), format!("/select,\"{}\"", e.chemin));
-        },
-        (a, WM_LBUTTONUP) => execute(a),
+        (Action::Lance(e), WM_RBUTTONUP) => options(h, e),
+        (a, WM_LBUTTONUP) => ouvre_ou_admin(h, a),
         _ => {}
+    }
+}
+/// Avec Ctrl+Maj, une appli se lance en administrateur, comme dans Windows.
+unsafe fn ouvre_ou_admin(h: HWND, a: Action) {
+    let tenues = GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0;
+    match a {
+        Action::Lance(e) if tenues && crate::applis::admin_possible(&e) => crate::applis::demarre_admin(&e, h),
+        a => execute(a),
     }
 }
 /// Transmet le clic à une appli cachée.

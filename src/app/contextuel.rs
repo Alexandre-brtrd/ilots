@@ -1,8 +1,8 @@
 //! Menu du clic droit sur la barre et sur l'île. Chaque ligne porte son effet : libellé et action ne peuvent pas diverger.
 use super::{aiguillage::*, *};
-use crate::socle::{fichiers::dossier, formats::hs};
-use crate::systeme::{fenetres::*, installation::*, nos_fenetres::*, processus::lance};
-use crate::applis::{cle_epingle, epingle_de, regroupe, renomme, Appli};
+use crate::socle::{fichiers::{dossier, windir}, formats::hs};
+use crate::systeme::{fenetres::*, installation::*, menu_windows::demande, nos_fenetres::*, processus::lance};
+use crate::applis::*;
 use crate::releves::ia;
 use crate::barre::Zone;
 use crate::menus::Action;
@@ -24,8 +24,13 @@ enum Entree {
     /// Bascule un réglage.
     Regle(fn(&mut Config) -> &mut bool),
     Demarrage, Desinstalle, Quitte,
+    /// Sur une appli, un fichier ou un réglage.
+    Sur(Faire, config::Epingle),
 }
+#[derive(Clone, Copy)]
+enum Faire { Ouvre, Admin, Emplacement, Avec, Barre, Copie, Retire, Proprietes, Windows }
 use Entree as E;
+use Faire as F;
 /// Menu en construction : le numéro que rend Windows est le rang de la ligne, plus un.
 struct Lignes { m: HMENU, l: Vec<Entree> }
 impl Lignes {
@@ -40,6 +45,64 @@ impl Lignes {
         let Ok(s) = CreatePopupMenu() else { return };
         f(self, s);
         let _ = AppendMenuW(self.m, MF_POPUP, s.0 as usize, &hs(t));
+    }
+}
+/// Options d'un résultat de recherche ou d'une appli de Démarrer. `epinglee` : déjà dans la barre.
+unsafe fn lignes_element(o: &mut Lignes, e: &config::Epingle, epinglee: bool) {
+    let n = nature(e);
+    let pose = |o: &mut Lignes, t: &str, f: Faire| o.pose(t, E::Sur(f, e.clone()));
+    pose(o, "Ouvrir", F::Ouvre);
+    if admin_possible(e) { pose(o, "Exécuter en tant qu'administrateur\tCtrl+Maj+Entrée", F::Admin); }
+    if n == Nature::Reglage { return; }
+    if n == Nature::Fichier { pose(o, "Ouvrir avec…", F::Avec); }
+    let ou = emplacement(e);
+    if ou.is_some() { pose(o, if n == Nature::Dossier { "Ouvrir le dossier parent" } else { "Ouvrir l'emplacement du fichier" }, F::Emplacement); }
+    o.trait_();
+    if n == Nature::Appli { pose(o, if epinglee { "Détacher de la barre" } else { "Épingler à la barre" }, F::Barre); }
+    if ou.is_some() { pose(o, "Copier le chemin", F::Copie); }
+    // les outils de Windows ne se désinstallent pas
+    let windows = ou.as_ref().is_some_and(|p| p.to_lowercase().starts_with(&windir().to_lowercase()));
+    if n == Nature::Appli && !windows { pose(o, "Désinstaller…", F::Retire); }
+    o.trait_();
+    if ou.is_some() { pose(o, "Propriétés", F::Proprietes); }
+    pose(o, "Toutes les options de Windows…", F::Windows);
+}
+/// Clic droit dans la recherche ou dans Démarrer. Le menu d'où l'on vient reste ouvert derrière.
+pub unsafe fn options(h: HWND, e: config::Epingle) {
+    let epinglee = avec(|u| u.cfg.epingles.iter().flatten().any(|x| meme_appli(x, &e))) == Some(true);
+    let Ok(m) = CreatePopupMenu() else { return };
+    let mut o = Lignes { m, l: vec![] };
+    lignes_element(&mut o, &e, epinglee);
+    if let Some(e) = choisie(h, o, TPM_RIGHTBUTTON, 0) { fait(e, None, "", h); }
+}
+/// Montre le menu et rend la ligne cliquée.
+unsafe fn choisie(h: HWND, mut o: Lignes, place: TRACK_POPUP_MENU_FLAGS, haut: i32) -> Option<Entree> {
+    let p = souris();
+    let _ = SetForegroundWindow(h);
+    let r = TrackPopupMenu(o.m, TPM_RETURNCMD | place, p.x, p.y - haut, None, h, None).0;
+    // sans ce message, un menu suivant se refermerait tout seul
+    let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
+    let _ = DestroyMenu(o.m);
+    (r > 0 && r as usize <= o.l.len()).then(|| o.l.swap_remove(r as usize - 1))
+}
+unsafe fn sur(f: Faire, e: config::Epingle, h: HWND) {
+    // ces trois-là ont besoin de notre fenêtre au premier plan : le menu se ferme quand la leur prend sa place
+    match f {
+        F::Admin => return demarre_admin(&e, h),
+        F::Proprietes => return demande(&emplacement(&e).unwrap_or_default(), true),
+        F::Windows => return demande(&cible(&e), false),
+        F::Barre => { avec(|u| { u.epingle(config::Epingle { groupe: String::new(), ..e }, true); u.redessine_menu(); }); return; }
+        _ => {}
+    }
+    let ou = emplacement(&e).unwrap_or_default();
+    if let F::Copie = f { crate::releves::presse::copie_texte(h, &ou); }
+    avec(|u| u.quitte_pour_clic());
+    match f {
+        F::Ouvre => demarre(&e),
+        F::Avec => lance("rundll32.exe".into(), format!("shell32.dll,OpenAs_RunDLL {ou}")),
+        F::Emplacement => lance("explorer.exe".into(), format!("/select,\"{ou}\"")),
+        F::Retire => lance("ms-settings:appsfeatures".into(), String::new()),
+        _ => {}
     }
 }
 unsafe fn lignes_groupe(o: &mut Lignes, g: &str) {
@@ -60,6 +123,12 @@ unsafe fn lignes_appli(o: &mut Lignes, a: &Appli, groupes: &[String]) {
         });
         if !e.groupe.is_empty() { o.pose("Sortir du groupe", E::Range(Some(String::new()))); }
     } else { o.pose("Épingler à la barre", E::Epingle); }
+    if let Some(e) = a.epingle.clone().or_else(|| epingle_de(a)) {
+        o.trait_();
+        if admin_possible(&e) { o.pose("Exécuter en tant qu'administrateur", E::Sur(F::Admin, e.clone())); }
+        if emplacement(&e).is_some() { o.pose("Ouvrir l'emplacement du fichier", E::Sur(F::Emplacement, e.clone())); }
+        o.pose("Toutes les options de Windows…", E::Sur(F::Windows, e));
+    }
     if a.fens.is_empty() { return; }
     o.trait_();
     o.pose(if a.fens.len() > 1 { "Fermer toutes les fenêtres" } else { "Fermer la fenêtre" }, E::Ferme);
@@ -97,15 +166,9 @@ pub unsafe fn menu_contexte(h: HWND, z: Option<Zone>) {
     if !groupe.is_empty() { lignes_groupe(&mut o, groupe); }
     else if let Some(a) = &app { lignes_appli(&mut o, a, &groupes); }
     else { lignes_barre(&mut o, &cfg); }
-    let p = souris();
-    let _ = SetForegroundWindow(h);
-    let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN, p.x, p.y - 12, None, h, None).0;
-    // sans ce message, un menu suivant se refermerait tout seul
-    let _ = PostMessageW(Some(h), WM_NULL, WPARAM(0), LPARAM(0));
-    let _ = DestroyMenu(m);
-    if r > 0 && r as usize <= o.l.len() { fait(o.l.swap_remove(r as usize - 1), app.as_ref(), groupe); }
+    if let Some(e) = choisie(h, o, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN, 12) { fait(e, app.as_ref(), groupe, h); }
 }
-unsafe fn fait(e: Entree, a: Option<&Appli>, groupe: &str) {
+unsafe fn fait(e: Entree, a: Option<&Appli>, groupe: &str, h: HWND) {
     let cle = a.map(|a| a.cle.as_str()).unwrap_or("");
     let epingles = |f: &dyn Fn(&[config::Epingle]) -> Option<Vec<config::Epingle>>| {
         avec(|u| if let Some(l) = f(u.cfg.epingles.as_deref().unwrap_or_default()) { u.change(|c| c.epingles = Some(l)); });
@@ -134,6 +197,7 @@ unsafe fn fait(e: Entree, a: Option<&Appli>, groupe: &str) {
         E::Demarrage => { avec(|u| { u.cfg.demarrage = au_demarrage(); u.change(|c| c.demarrage = !c.demarrage); }); }
         E::Desinstalle => desinstalle(),
         E::Quitte => quitte(),
+        E::Sur(f, e) => sur(f, e, h),
     }
 }
 unsafe fn desinstalle() {

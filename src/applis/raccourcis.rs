@@ -8,6 +8,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::Shell::PropertiesSystem::*;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_ACTIVATE};
 use windows::core::*;
 
 pub unsafe fn description(exe: &str) -> Option<String> {
@@ -153,8 +154,69 @@ pub unsafe fn importe_epingles() -> Vec<Epingle> {
     v.sort_by_key(|x| x.0);
     v.into_iter().map(|x| x.1).collect()
 }
-pub fn demarre(e: &Epingle) {
-    if !e.chemin.is_empty() { lance(e.chemin.clone(), String::new()) }
-    else if !e.aumid.is_empty() { lance(format!("shell:AppsFolder\\{}", e.aumid), String::new()) }
-    else { lance(e.exe.clone(), String::new()) }
+/// Sur un disque branché, le fichier manque vraiment. Réseau, clé retirée, accès refusé : on ne sait pas, donc il est là.
+pub fn manque(p: &str) -> bool {
+    p.get(1..3) == Some(":\\") && std::path::Path::new(&p[..3]).exists() && matches!(std::path::Path::new(p).try_exists(), Ok(false))
+}
+/// Ce qu'on demande à Windows d'ouvrir.
+pub fn cible(e: &Epingle) -> String {
+    if !e.chemin.is_empty() { e.chemin.clone() } else if !e.aumid.is_empty() { format!("shell:AppsFolder\\{}", e.aumid) } else { e.exe.clone() }
+}
+/// Programme disparu : Windows proposerait seulement de supprimer le raccourci.
+pub fn demarre(e: &Epingle) { if !manque(&e.exe) { lance(cible(e), String::new()); } }
+
+// ---- options du clic droit ----
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Nature { Appli, Fichier, Dossier, Reglage }
+fn complet(p: &str) -> bool { p.get(1..3) == Some(":\\") }
+fn extension(p: &str) -> String { std::path::Path::new(p).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default() }
+pub fn nature(e: &Epingle) -> Nature {
+    if !e.exe.is_empty() || !e.aumid.is_empty() || extension(&e.chemin) == "lnk" { Nature::Appli }
+    else if !complet(&e.chemin) { Nature::Reglage }
+    else if std::path::Path::new(&e.chemin).is_dir() { Nature::Dossier } else { Nature::Fichier }
+}
+/// Où l'élément est vraiment rangé ; une appli du Store n'a pas d'emplacement.
+pub fn emplacement(e: &Epingle) -> Option<String> { [&e.exe, &e.chemin].into_iter().find(|p| complet(p)).cloned() }
+/// Les applis du Store tournent toujours sans ces droits, sauf les terminaux.
+pub fn admin_possible(e: &Epingle) -> bool {
+    match nature(e) {
+        Nature::Appli => !e.aumid.contains('!') || ["microsoft.windowsterminal", "microsoft.powershell"].iter().any(|t| e.aumid.to_lowercase().starts_with(t)),
+        Nature::Fichier => matches!(extension(&e.chemin).as_str(), "exe" | "bat" | "cmd" | "msc"),
+        Nature::Reglage => matches!(extension(&e.chemin).as_str(), "exe" | "msc" | "cpl"),
+        Nature::Dossier => false,
+    }
+}
+/// `h` : notre fenêtre au premier plan. Sans elle, la demande d'autorisation s'ouvrirait réduite dans la barre.
+pub fn demarre_admin(e: &Epingle, h: HWND) {
+    let (mut c, mut args, exe, h) = (cible(e), String::new(), e.exe.clone(), h.0 as isize);
+    if extension(&c) == "cpl" { args = std::mem::replace(&mut c, "control.exe".into()); }
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let f = HWND(h as *mut _);
+        let essai = |c: &str| ShellExecuteW(Some(f), w!("runas"), &hs(c), &hs(&args), None, SW_SHOWNORMAL).0 as isize;
+        let mut r = essai(&c);
+        // 5 : l'autorisation a été refusée, ce n'est pas une panne
+        if r <= 32 && r != 5 && complet(&exe) { r = essai(&exe); }
+        if r <= 32 && r != 5 { journal(&format!("lancement en administrateur impossible ({r}) : {c}")); }
+        // le menu était resté ouvert pour porter la demande
+        let _ = PostMessageW(Some(HWND(h as *mut _)), WM_ACTIVATE, WPARAM(0), LPARAM(0));
+        CoUninitialize();
+    });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn options() {
+        let e = |chemin: &str, exe: &str, aumid: &str| Epingle { chemin: chemin.into(), exe: exe.into(), aumid: aumid.into(), ..Default::default() };
+        let (steam, calc) = (e("", "C:\\Steam\\steam.exe", "Valve.Steam"), e("", "", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(admin_possible(&steam) && emplacement(&steam).is_some());
+        assert!(!admin_possible(&calc) && emplacement(&calc).is_none());
+        assert!(admin_possible(&e("", "", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")));
+        let (page, outil) = (e("ms-settings:sound", "", ""), e("devmgmt.msc", "", ""));
+        assert!(nature(&page) == Nature::Reglage && !admin_possible(&page) && admin_possible(&outil));
+        assert!(!admin_possible(&e("C:\\a\\b.pdf", "", "")) && admin_possible(&e("C:\\a\\b.bat", "", "")));
+        // Discord : le nom du programme n'est pas un chemin
+        assert!(emplacement(&e("", "Discord.exe", "com.squirrel.Discord.Discord")).is_none());
+    }
 }

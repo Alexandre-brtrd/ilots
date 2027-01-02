@@ -39,8 +39,14 @@ Barre des tâches pour Windows 11, écrite en Rust : des îlots de verre sombre,
 ## Nettoyer l'arrière-plan
 En bas du menu des performances : liste des applis sans fenêtre. Îlots ferme celles qui sont cochées et retient les choix.
 
+## Applis désinstallées
+Îlots vérifie que chaque épingle vise un programme encore présent. Déplacé ou réinstallé, il est raccroché à la même place. Désinstallé, son icône s'en va au bout d'une à deux minutes, ou dès qu'on clique dessus ; l'île le signale. Si son raccourci reste dans le menu Démarrer (mise à jour en cours), elle attend dix minutes.
+
+## Options du clic droit
+Dans la recherche et dans Démarrer, sur une appli ou un fichier : exécuter en tant qu'administrateur, ouvrir l'emplacement, ouvrir avec, épingler, copier le chemin, désinstaller, propriétés. « Toutes les options de Windows » ouvre le menu complet, avec les ajouts des autres logiciels ; il tourne dans un processus à part, fermé avec lui. Ctrl+Maj+Entrée ou Ctrl+Maj+clic lance en administrateur.
+
 ## Recherche
-Loupe ou Win+S : applis, paramètres de Windows, fichiers et dossiers du dossier personnel. Flèches et Entrée pour ouvrir, clic droit sur un fichier pour voir où il est rangé. Seuls les noms sont lus, et oubliés deux minutes après. Pour revenir à celle de Windows : `recherche` à `false` dans les réglages.
+Loupe ou Win+S : applis, paramètres de Windows, fichiers et dossiers du dossier personnel. Flèches et Entrée pour ouvrir, clic droit pour les options. Seuls les noms sont lus, et oubliés deux minutes après. Pour revenir à celle de Windows : `recherche` à `false` dans les réglages.
 
 ## L'île
 

@@ -2,6 +2,7 @@
 pub mod activites;
 pub mod ia;
 pub mod lien_fond;
+pub mod liens;
 pub mod media;
 pub mod menage;
 pub mod meteo;
@@ -59,6 +60,8 @@ pub struct Releves {
     pub catalogue: Arc<Mutex<Vec<Epingle>>>, pub recents: Arc<Mutex<recherche::Recents>>, pub index: recherche::Partage,
     pub audio: pc::Audio, pub son: Option<(f32, bool)>, tic_son: u32,
     pub batterie: Option<pc::Batterie>,
+    /// Les programmes des épingles sont-ils toujours là ? Absent pendant les essais.
+    pub liens: Option<liens::Liens>,
     /// Le sous-processus des fonds animés.
     pub lien: lien_fond::Lien,
 }
@@ -78,7 +81,7 @@ impl Releves {
         let (notifs, tn) = notifs::demarre(reveil);
         Releves {
             perf, ia, media, ordres, rapides, ordres_rapides, sansfil, ordres_sansfil: Some(ts), meteo, ordres_meteo: Some(tm), notifs,
-            ordres_notifs: Some(tn), ..Releves::muets()
+            ordres_notifs: Some(tn), liens: Some(liens::demarre(reveil)), ..Releves::muets()
         }
     }
     /// Sans aucun fil : pour les essais, qui posent leurs propres données.
@@ -88,7 +91,7 @@ impl Releves {
             rapides: Default::default(), ordres_rapides: std::sync::mpsc::channel().0, sansfil: Default::default(), ordres_sansfil: None,
             meteo: Default::default(), ordres_meteo: None, notifs: Default::default(), ordres_notifs: None,
             catalogue: Default::default(), recents: Default::default(), index: Default::default(),
-            audio: Default::default(), son: None, tic_son: 0, batterie: None, lien: Default::default(),
+            audio: Default::default(), son: None, tic_son: 0, batterie: None, liens: None, lien: Default::default(),
         }
     }
     /// Commande de lecture. L'affichage change tout de suite ; le relevé suivant corrige si l'appli a refusé.

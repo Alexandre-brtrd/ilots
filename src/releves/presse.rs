@@ -204,6 +204,13 @@ unsafe fn donne(f: u32, v: &[u8]) -> bool {
     if SetClipboardData(f, Some(HANDLE(g.0))).is_err() { let _ = GlobalFree(Some(g)); return false; }
     true
 }
+/// Copie un texte, comme le ferait une appli : il entre aussi dans l'historique.
+pub unsafe fn copie_texte(h: HWND, t: &str) {
+    if !ouvre(h) { return; }
+    let v: Vec<u8> = t.encode_utf16().chain([0]).flat_map(|c| c.to_le_bytes()).collect();
+    if EmptyClipboard().is_ok() { donne(CF_UNICODETEXT.0 as u32, &v); }
+    let _ = CloseClipboard();
+}
 /// Remet un élément dans le presse-papiers, avec sa mise en forme.
 unsafe fn pose(h: HWND, id: u64) -> bool {
     let Some(f) = ETAT.lock().unwrap().l.iter().find(|g| g.item.id == id).map(|g| g.formats.clone()) else { return false };
